@@ -2422,9 +2422,6 @@ public class GameManager {
         gameWorld.setGameRule(GameRule.DO_MOB_SPAWNING, false);
         // ВАЖНО: смерть не должна сохранять лут (мир клонируется из лобби, где keepInventory мог быть true).
         gameWorld.setGameRule(GameRule.KEEP_INVENTORY, false);
-        // Предметы ExecutableItems выполняют команды от имени игрока (fill и т.п.): без этого каждая
-        // такая команда пишется в консоль и рассылается всем операторам по нескольку раз в секунду.
-        gameWorld.setGameRule(GameRule.LOG_ADMIN_COMMANDS, false);
         overtime = false;
 
         // ВАЖНО: игру переводим в ACTIVE и запускаем таймер ДО спавна Жириновского.
