@@ -8195,6 +8195,16 @@ public final class Bot {
         if (now < busyUntil || kamikaze || chuteSwapSlot >= 0) return;
         boolean fighting = target != null && target.visible && target.last.distance(p.getLocation()) < 25;
         PlayerInventory inv = p.getInventory();
+        // Надеты Epic Boots (каждые 5 тиков заливают пол печками - лаги): снимаем в инвентарь.
+        ItemStack feet = inv.getBoots();
+        if (feet != null && Items.armorValue(feet) <= 0 && "prem_epic_boots".regionMatches(true, 0, String.valueOf(Items.eiId(feet)), 0, 15)) {
+            int free = inv.firstEmpty();
+            if (free >= 0) inv.setItem(free, feet);
+            else p.getWorld().dropItemNaturally(p.getLocation(), feet);
+            inv.setBoots(null);
+            handReadyAt = Math.max(handReadyAt, now + timing.swap());
+            return;
+        }
         int best = -1;
         EquipmentSlot bestSlot = null;
         double bestGain = fighting ? 2.0 : 0.3;

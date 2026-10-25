@@ -380,6 +380,10 @@ public final class Items {
         if (it == null || it.getType().isAir()) return 0;
         // Пояс шахида как броню не надеваем: двойной присед рядом с врагом его взрывает.
         if ("suicide_vest".equals(warkitId(it))) return 0;
+        // Epic Boots (пример EI): пока надеты, каждые 5 тиков заливают под ногами 7x7 печек и
+        // убирают их. Десяток ботов в них - сотни fill в секунду и лаги, поэтому не надеваем.
+        String ei = eiId(it);
+        if (ei != null && ei.toLowerCase(Locale.ROOT).startsWith("prem_epic_boots")) return 0;
         EquipmentSlot slot = armorSlotOf(it);
         if (slot == null) return 0;
         double armor = 0, tough = 0, hp = 0, kb = 0;
