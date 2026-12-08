@@ -75,6 +75,7 @@ public class VolanSVO extends JavaPlugin {
         getServer().getPluginManager().registerEvents(new EntityListener(this), this);
         getServer().getPluginManager().registerEvents(new CommandListener(this), this);
         getServer().getPluginManager().registerEvents(lootManager, this);
+        getServer().getPluginManager().registerEvents(new dev.volansvo.svo.listeners.AllahRiftListener(this), this);
 
         gameManager.ensureScoreboards();
         // Отключаем паузу сервера при отсутствии игроков (иначе таймер замирает).

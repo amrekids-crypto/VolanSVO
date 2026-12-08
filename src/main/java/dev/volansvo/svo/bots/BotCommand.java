@@ -58,6 +58,12 @@ public final class BotCommand implements CommandExecutor {
                 sender.sendMessage(ChatColor.GREEN + "Искры - путь, белый столб - цель, огонь - где ищет врага, зелёное - позиция в бою.");
                 return true;
             }
+            case "rift": {
+                Bot b = args.length > 1 ? bm.byName(args[1]) : null;
+                sender.sendMessage(b == null ? ChatColor.RED + "Нет такого бота." : b.forceRift()
+                    ? ChatColor.GREEN + "Ставит «Волю Аллаха»." : ChatColor.RED + "Не может (нет предмета, не на земле или некуда ставить).");
+                return true;
+            }
             case "arena": {
                 // /asvobot arena <карта> <ботов> [solo|duo|trio] [жизни] [15|30] [chaos]
                 if (args.length < 3) {

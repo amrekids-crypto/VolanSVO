@@ -36,6 +36,15 @@ public class BossbarManager {
         else timerBar.setColor(BarColor.GREEN);
     }
 
+    /** Отдельный отсчёт на полосе таймера (боты доигрывают после выбывания людей). */
+    public void updateCountdown(String title, int leftTicks, int totalTicks) {
+        if (timerBar == null) return;
+        timerBar.setProgress(Math.max(0.0, Math.min(1.0, (double) leftTicks / totalTicks)));
+        int s = leftTicks / 20;
+        timerBar.setTitle(String.format("%s %02d:%02d", title, s / 60, s % 60));
+        timerBar.setColor(BarColor.RED);
+    }
+
     public void hideTimerBar() {
         if (timerBar != null) {
             timerBar.setVisible(false);

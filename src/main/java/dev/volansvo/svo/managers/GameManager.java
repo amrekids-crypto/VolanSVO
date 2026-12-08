@@ -37,6 +37,8 @@ public class GameManager {
     private boolean statsCounted = true;
     /** currentTick, когда в игре не осталось живых людей (-1 - люди ещё живы). */
     private int noHumansSinceTick = -1;
+    /** Сколько боты доигрывают после выбывания всех людей (минута, полосой «До конца игры»). */
+    private static final int NO_HUMANS_TICKS = 20 * 60;
 
     /** Префикс scoreboard-команд для боевых тимов (Дуо/Трио) с выключенным friendly fire. */
     private static final String SQUAD_TEAM_PREFIX = "svosquad";
@@ -455,6 +457,8 @@ public class GameManager {
                 team = board.registerNewTeam(teamName);
                 team.setAllowFriendlyFire(false);
                 team.setCanSeeFriendlyInvisibles(true);
+                // Цвет команды = цвет контура подсветки тиммейтов (без цвета он белый).
+                team.setColor(ChatColor.GREEN);
                 // Ник тиммейта виден ТОЛЬКО в режиме с подсветкой (highlightTeammates) - иначе,
                 // как и в одиночном режиме, ники скрыты для всех (см. hideNameTag).
                 // ВАЖНО: FOR_OTHER_TEAMS означает "ограничение (скрытие) применяется к чужим
@@ -2510,7 +2514,10 @@ public class GameManager {
                 // КАЖДЫЙ обработчик в своём try/catch. Иначе одно исключение
                 // отменяет весь BukkitRunnable и таймер замораживается навсегда.
                 safe("updateTimerProgress", new Runnable() { public void run() {
-                    plugin.getBossbarManager().updateTimerProgress(currentTick, overtime ? OVERTIME_TICKS : timerTicks); } });
+                    if (noHumansSinceTick >= 0 && !botArena) {
+                        int left = Math.max(0, NO_HUMANS_TICKS - (noHumansSinceTick - currentTick));
+                        plugin.getBossbarManager().updateCountdown("До конца игры", left, NO_HUMANS_TICKS);
+                    } else plugin.getBossbarManager().updateTimerProgress(currentTick, overtime ? OVERTIME_TICKS : timerTicks); } });
                 safe("borderShrink", new Runnable() { public void run() {
                     handleBorderShrink(); } });
                 safe("slowFalling", new Runnable() { public void run() {
@@ -2938,8 +2945,8 @@ public class GameManager {
             else if (bestBot != null) {
                 if (noHumansSinceTick < 0) {
                     noHumansSinceTick = currentTick;
-                    broadcastGame(ChatColor.GRAY + "Живых игроков не осталось. Боты доигрывают 30 секунд.");
-                } else if (noHumansSinceTick - currentTick >= 600) {
+                    broadcastGame(ChatColor.GRAY + "Живых игроков не осталось. Боты доигрывают минуту.");
+                } else if (noHumansSinceTick - currentTick >= NO_HUMANS_TICKS) {
                     endGame(bestBot.getUuid());
                     return;
                 }

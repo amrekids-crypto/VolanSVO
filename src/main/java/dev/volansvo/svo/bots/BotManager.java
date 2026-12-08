@@ -434,7 +434,7 @@ public final class BotManager implements Listener {
     /** Кому из админов показываем частицами, что думает бот: админ -> ник бота. */
     private final Map<UUID, String> watchers = new HashMap<UUID, String>();
 
-    private Bot byName(String botName) {
+    Bot byName(String botName) {
         for (Bot b : bots.values()) if (b.name.equalsIgnoreCase(botName)) return b;
         return null;
     }
