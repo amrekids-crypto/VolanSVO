@@ -64,6 +64,14 @@ public final class BotCommand implements CommandExecutor {
                     ? ChatColor.GREEN + "Ставит «Волю Аллаха»." : ChatColor.RED + "Не может (нет предмета, не на земле или некуда ставить).");
                 return true;
             }
+            case "pvo": {
+                // /asvobot pvo <бот> [smelt] - поставить ПВО сейчас (или сходить пережечь уголь)
+                Bot b = args.length > 1 ? bm.byName(args[1]) : null;
+                if (b == null) { sender.sendMessage(ChatColor.RED + "Нет такого бота."); return true; }
+                String r = b.forcePvo(args.length > 2 && args[2].equalsIgnoreCase("smelt"));
+                sender.sendMessage(ChatColor.YELLOW + r);
+                return true;
+            }
             case "arena": {
                 // /asvobot arena <карта> <ботов> [solo|duo|trio] [жизни] [15|30] [chaos]
                 if (args.length < 3) {

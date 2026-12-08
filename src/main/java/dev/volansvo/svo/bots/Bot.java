@@ -870,6 +870,7 @@ public final class Bot {
         }
         try {
             maybeCraft(p, now);
+            maybePvo(p, now);
             maybeGlanceMap(p, now);
         } catch (Throwable t) { mgr.warn("craft/map " + name, t); }
         watchdog(p, now);
@@ -1655,6 +1656,8 @@ public final class Bot {
         // Ставим мину или турель (план, засада у сундука, мина за собой при отходе).
         if (gadgetSpot != null && (calmGoal() || goal == Goal.EVADE) && gadgetStep(p, now)) return;
         if (riftStage > 0 && riftStep(p, now)) return;
+        if (pvoStage > 0 && pvoStep(p, now)) return;
+        if (smeltStage > 0 && smeltStep(p, now)) return;
         if (pressBlock != null && pressStep(p, now)) return;
 
         // Застряли (крыша без спуска, тупик) - выходим тем же путём или спрыгиваем.
@@ -3820,6 +3823,7 @@ public final class Bot {
 
     private void checkTrapped(Player p, int now) {
         if (now < escapeUntil) return;
+        if (smeltStage > 0 || pvoStage > 0) { trapAnchor = null; return; } // у печки или у ПВО стоим нарочно
         if (now < gatherUntil) { trapSince = now; return; } // добываем блоки на месте - это не ловушка
         // Сменилась цель (бой -> уход от зоны): кружение ради старой цели ловушкой не считаем.
         // Но если с прошлой цели стоим на месте (уступ, яма) - это та же ловушка, счёт не сбрасываем.
@@ -4376,6 +4380,8 @@ public final class Bot {
 
         // Есть свой танк, а враг не вплотную: ставим его и воюем из него.
         if (visible && tryTank(p, now, d, seen)) return;
+        // ПВО при себе и уголь: ставим рядом, по пехоте на 30 блоках она бьёт не хуже, чем по небу.
+        if (visible && tryPvo(p, now, d, seen)) return;
         // Враг только что скрылся за укрытием рядом: закидываем туда гранату.
         if (!visible && throwAtHidden(p, now, t, d)) return;
 
@@ -4949,6 +4955,468 @@ public final class Bot {
         motor.turn(p, Motor.yawTo(dx, dz), 0f, Math.min(skill.turnSpeed, 25f));
         motor.drive(p, dx, dz, Math.hypot(dx, dz) > 0.6 ? 1.0 : 0.4, 0f, false, false);
         return true;
+    }
+
+    // ---- ПВО MilitaryCraft (/pvo): ставим ПКМ по земле, ПКМ по турели - панель, туда уголь и
+    // режим «СВО». Стреляет сама по всем, кроме хозяина: и по самолётам, и по пехоте в 30 блоках.
+    // Угля нет - пережигаем брёвна в древесный уголь в печке на карте.
+    private int pvoStage, pvoUntil, nextPvo, pvoSlot = -1, pvoOpenAt, pvoMenuTry;
+    private Location pvoAt;
+    private Object pvoTurret;
+    private String pvoWhy;
+
+    /** Есть ли что заправлять углём: ПВО при себе или своя стоит недалеко. */
+    private boolean pvoOwner(Player p) {
+        int now = mgr.now();
+        if (now - pvoOwnerAt < 20) return pvoOwnerVal;
+        pvoOwnerAt = now;
+        pvoOwnerVal = PvoKit.itemSlot(p.getInventory()) >= 0 || PvoKit.available() && PvoKit.ownTurret(p, 60) != null;
+        return pvoOwnerVal;
+    }
+    private int pvoOwnerAt = -1000;
+    private boolean pvoOwnerVal;
+
+    /** Проверка с консоли: поставить ПВО сейчас (smelt - сходить к печке). */
+    String forcePvo(boolean smelt) {
+        Player p = player();
+        if (p == null) return "бот не в игре";
+        int now = mgr.now();
+        if (!PvoKit.available()) return "модуль ПВО MilitaryCraft не найден";
+        PlayerInventory inv = p.getInventory();
+        if (smelt) {
+            nextSmelt = 0;
+            trySmelt(p, now);
+            return smeltStage > 0 ? "идёт к печке " + smeltFurnace.getX() + "," + smeltFurnace.getY() + "," + smeltFurnace.getZ()
+                : "не идёт (брёвен " + Crafting.countTag(inv, true) + ", досок " + Crafting.countTag(inv, false) + ", печки в 48 блоках нет?)";
+        }
+        int item = PvoKit.itemSlot(inv);
+        if (item < 0) return "нет ПВО в инвентаре";
+        if (PvoKit.coal(inv) <= 0) return "нет угля";
+        return startPvoPlace(p, now, item, null, "по команде") ? "ставит ПВО" : "некуда ставить";
+    }
+
+    /** Раз в 1-2 секунды: поставить, заправить, сходить пережечь уголь. */
+    private void maybePvo(Player p, int now) {
+        if (pvoStage > 0 || smeltStage > 0 || now < nextPvo) return;
+        nextPvo = now + 20 + rnd.nextInt(20);
+        if (p.isInsideVehicle() || !BotNms.onGround(p) || BotNms.inWater(p) || now < busyUntil || chestOpenAt >= 0
+                || rides.active() || leap != null || !PvoKit.available()) return;
+        PlayerInventory inv = p.getInventory();
+        int item = PvoKit.itemSlot(inv), coal = PvoKit.coal(inv);
+        Object own = PvoKit.ownTurret(p, 40);
+        if (item < 0 && own == null) return;
+        boolean close = target != null && target.visible && target.last != null && target.last.getWorld().equals(p.getWorld())
+            && target.last.distance(p.getLocation()) < 14;
+        boolean calm = calmGoal() || goal == Goal.CENTER;
+        // 1. Своя турель рядом стоит пустая или не в том режиме - заправить, переключить.
+        if (own != null && !close && (calm || goal == Goal.FIGHT)
+                && (coal > 0 && PvoKit.fuelCount(own) == 0 && PvoKit.burnTime(own) < 400 || !PvoKit.svoMode(own))) {
+            startPvoService(p, now, own, PvoKit.svoMode(own) ? "заправить ПВО" : "переключить ПВО на СВО");
+            return;
+        }
+        // 2. ПВО и уголь при себе: ставим, когда есть что прикрывать.
+        if (item >= 0 && coal > 0 && PvoKit.ownCount(p, 25) == 0) {
+            String why = pvoReason(p, now);
+            if (why != null && startPvoPlace(p, now, item, null, why)) return;
+        }
+        // 3. Угля нет (или мало) - пережечь брёвна у печки.
+        if (coal < 2 && calm && !close && now >= nextSmelt) trySmelt(p, now);
+    }
+
+    /** Зачем ставить ПВО здесь (null - незачем): держим позицию, враг недалеко, финал. */
+    private String pvoReason(Player p, int now) {
+        if (goal == Goal.PLAN && planHoldSince >= 0 && now - planHoldSince > 40) return "держу позицию";
+        if (goal == Goal.HOLD) return "держу точку";
+        if (finale() && zoneEdge(p) > 12) return "финал";
+        Contact c = freshestContact(now, 20 * 30);
+        if (c != null && c.last != null && c.last.getWorld().equals(p.getWorld())) {
+            double d = c.last.distance(p.getLocation());
+            if (d > 14 && d < 70) return "рядом " + c.entity.getName();
+        }
+        // Над нами вертолёт, самолёт или дирижабль врага.
+        for (Player o : p.getWorld().getPlayers()) {
+            if (o == p || !o.isInsideVehicle() || o.getGameMode() != GameMode.SURVIVAL || hooks.sameTeam(id, o.getUniqueId())) continue;
+            Location ol = o.getLocation();
+            if (ol.getY() > p.getLocation().getY() + 8 && ol.distanceSquared(p.getLocation()) < 70 * 70) return "техника в воздухе";
+        }
+        return null;
+    }
+
+    /** В бою: враг на 12-40 блоках - ставим ПВО рядом, она добьёт. true - занялись. */
+    private boolean tryPvo(Player p, int now, double d, Location enemyAt) {
+        if (pvoStage > 0 || now < nextPvoFight || d < 12 || d > 40 || p.isInsideVehicle() || now < busyUntil) return false;
+        nextPvoFight = now + 20 * 4;
+        if (!PvoKit.available()) { nextPvoFight = now + 20 * 60; return false; }
+        PlayerInventory inv = p.getInventory();
+        int item = PvoKit.itemSlot(inv);
+        if (item < 0 || PvoKit.coal(inv) <= 0 || PvoKit.ownCount(p, 20) > 0) return false;
+        return startPvoPlace(p, now, item, enemyAt, "против " + (target == null ? "?" : target.entity.getName()));
+    }
+    private int nextPvoFight;
+
+    /** Место под турель в 2-3 блоках: опора твёрдая, сверху три блока пусто, лучше под открытым небом. */
+    private Block pvoSpot(Player p, Location toward) {
+        Location l = p.getLocation();
+        World w = p.getWorld();
+        int fy = (int) Math.floor(l.getY() + 0.01);
+        Vector f = toward != null && toward.getWorld().equals(w) ? toward.toVector().subtract(l.toVector()).setY(0) : l.getDirection().setY(0);
+        if (f.lengthSquared() < 1e-4) f = new Vector(1, 0, 0);
+        f.normalize();
+        Block best = null;
+        double bestScore = -1e9;
+        for (int ang = 0; ang < 360; ang += 30) {
+            Vector d = f.clone().rotateAroundY(Math.toRadians(ang));
+            for (double r = 2.2; r <= 3.4; r += 0.6) {
+                int x = (int) Math.floor(l.getX() + d.getX() * r), z = (int) Math.floor(l.getZ() + d.getZ() * r);
+                for (int y = fy; y >= fy - 1; y--) {
+                    Block g = w.getBlockAt(x, y - 1, z);
+                    if (g.isPassable() || g.isLiquid()) continue;
+                    if (!w.getBlockAt(x, y, z).isPassable() || !w.getBlockAt(x, y + 1, z).isPassable() || !w.getBlockAt(x, y + 2, z).isPassable()
+                            || w.getBlockAt(x, y, z).isLiquid()) break;
+                    if (!Builder.inZone(w.getBlockAt(x, y, z))) break;
+                    double score = Math.cos(Math.toRadians(ang)) + (w.getHighestBlockYAt(x, z) <= y - 1 ? 2.0 : 0); // к врагу, под небом
+                    if (score > bestScore) { bestScore = score; best = g; }
+                    break;
+                }
+            }
+        }
+        return best;
+    }
+
+    /** Союзник ближе r: ПВО бьёт всех, кроме хозяина, - рядом со своими её не ставят. */
+    private boolean allyNear(Player p, double r) {
+        for (Player o : p.getWorld().getPlayers()) {
+            if (o == p || o.getGameMode() != GameMode.SURVIVAL || !hooks.sameTeam(id, o.getUniqueId())) continue;
+            if (o.getLocation().distanceSquared(p.getLocation()) < r * r) return true;
+        }
+        return false;
+    }
+
+    private boolean startPvoPlace(Player p, int now, int slot, Location toward, String why) {
+        if (allyNear(p, 35) && !"по команде".equals(why)) { nextPvo = now + 20 * 10; return false; }
+        Block g = pvoSpot(p, toward);
+        if (g == null) { nextPvo = now + 20 * 10; return false; }
+        pvoSlot = slot;
+        pvoAt = g.getLocation().add(0.5, 1.0, 0.5);
+        pvoTurret = null;
+        pvoStage = 1;
+        pvoUntil = now + 40;
+        pvoWhy = why;
+        note(name + " ставит ПВО: " + why);
+        return true;
+    }
+
+    private void startPvoService(Player p, int now, Object t, String why) {
+        pvoTurret = t;
+        pvoAt = PvoKit.anchor(t);
+        pvoStage = 3;
+        pvoUntil = now + 20 * 25;
+        pvoWhy = why;
+        note(name + " идёт " + why);
+    }
+
+    private void endPvo(Player p, int now, int pause) {
+        if (pvoStage > 0) note(name + " ПВО: бросил на шаге " + pvoStage + " (" + pvoWhy + ")");
+        if (pvoStage >= 4 && PvoKit.menuTurret(p) != null) p.closeInventory();
+        pvoStage = 0;
+        pvoTurret = null;
+        nextPvo = now + pause;
+        nav.clear();
+    }
+
+    /** Шаг ПВО. true - тик занят. */
+    private boolean pvoStep(Player p, int now) {
+        if (now > pvoUntil || pvoAt == null || !pvoAt.getWorld().equals(p.getWorld())
+                || goal == Goal.DROP || goal == Goal.HEAL || goal == Goal.DODGE) { endPvo(p, now, 20 * 15); return false; }
+        // Бьют вплотную - не до панели.
+        if (now - lastHurt < 10 && target != null && target.visible && target.last != null
+                && target.last.distance(p.getLocation()) < 5) { endPvo(p, now, 20 * 8); return false; }
+        Location l = p.getLocation();
+        switch (pvoStage) {
+            case 1: { // навестись на землю и поставить
+                if (!hold(p, pvoSlot, now) || !PvoKit.isTurretItem(p.getInventory().getItemInMainHand())) return true;
+                Location eye = p.getEyeLocation();
+                double cx = pvoAt.getX() - eye.getX(), cy = pvoAt.getY() - 0.05 - eye.getY(), cz = pvoAt.getZ() - eye.getZ();
+                motor.stop(p);
+                if (!motor.aim(p, Motor.yawTo(cx, cz), Motor.pitchTo(cx, cy, cz), 6f)) return true;
+                BotNms.useItemOn(p, pvoAt.getBlockX(), pvoAt.getBlockY() - 1, pvoAt.getBlockZ(), 1);
+                p.swingMainHand();
+                pvoStage = 2;
+                pvoUntil = now + 30;
+                return true;
+            }
+            case 2: { // встала ли турель
+                motor.stop(p);
+                Object t = PvoKit.ownTurret(p, 8);
+                if (t != null) {
+                    Location a = PvoKit.anchor(t);
+                    if (a != null && Math.hypot(a.getX() - pvoAt.getX(), a.getZ() - pvoAt.getZ()) < 2.5) {
+                        pvoTurret = t;
+                        pvoAt = a;
+                        pvoStage = 3;
+                        pvoUntil = now + 20 * 8;
+                    }
+                }
+                if (pvoStage == 2 && now + 2 >= pvoUntil) note(name + " ПВО не встала у " + pvoAt.getBlockX() + "," + pvoAt.getBlockY() + "," + pvoAt.getBlockZ());
+                return true;
+            }
+            case 3: { // подойти и кликнуть по турели
+                if (pvoTurret == null || !PvoKit.active(pvoTurret)) { endPvo(p, now, 20 * 10); return false; }
+                Entity hb = PvoKit.hitbox(pvoTurret);
+                if (hb == null) { endPvo(p, now, 20 * 30); return false; }
+                Location c = hb.getLocation().add(0, 0.9, 0);
+                double dist = c.distance(p.getEyeLocation());
+                if (dist > 2.9) {
+                    nav.setGoal(pvoAt, 2);
+                    Navigator.Move m = nav.tick(p, now);
+                    if (nav.getFailures() >= 3) { endPvo(p, now, 20 * 40); return false; }
+                    double dx = m.active && nav.hasPath() ? m.dx : pvoAt.getX() - l.getX(), dz = m.active && nav.hasPath() ? m.dz : pvoAt.getZ() - l.getZ();
+                    motor.turn(p, Motor.yawTo(dx, dz), 0f, skill.turnSpeed);
+                    motor.drive(p, dx, dz, 1.0, 0f, m.jump || BotNms.horizontalCollision(p) && BotNms.onGround(p), false);
+                    return true;
+                }
+                motor.stop(p);
+                Location eye = p.getEyeLocation();
+                double cx = c.getX() - eye.getX(), cy = c.getY() - eye.getY(), cz = c.getZ() - eye.getZ();
+                if (!motor.aim(p, Motor.yawTo(cx, cz), Motor.pitchTo(cx, cy, cz), 8f)) return true;
+                BotNms.interact(p, hb);
+                p.swingMainHand();
+                pvoOpenAt = now;
+                pvoMenuTry = 0;
+                pvoStage = 4;
+                pvoUntil = now + 20 * 4;
+                return true;
+            }
+            default: { // в панели: положить уголь, нажать «СВО», закрыть
+                motor.stop(p);
+                if (PvoKit.menuTurret(p) == null) {
+                    if (now - pvoOpenAt > 8 && pvoMenuTry++ == 0) PvoKit.openMenu(p, pvoTurret);
+                    if (now - pvoOpenAt > 30) { endPvo(p, now, 20 * 20); return false; }
+                    return true;
+                }
+                if (now - pvoOpenAt < 14) return true; // глянул в панель, тянет уголь
+                int n = PvoKit.service(p);
+                note(name + " ПВО: " + (n > 0 ? "положил " + n + " угля, " : "") + "режим СВО (" + pvoWhy + ")");
+                p.closeInventory();
+                pvoStage = 0;
+                pvoTurret = null;
+                nextPvo = now + 20 * 20;
+                return true;
+            }
+        }
+    }
+
+    // ---- древесный уголь: брёвна в печку (на карте), доски - топливо, ждём рядом и забираем.
+    private int smeltStage, smeltUntil, nextSmelt, smeltOpenAt;
+    private Block smeltFurnace;
+    private final java.util.HashMap<Long, Integer> badFurnace = new java.util.HashMap<Long, Integer>();
+
+    private static long blockKey(Block b) {
+        return ((long) b.getX() & 0x3FFFFFFL) << 38 | ((long) b.getZ() & 0x3FFFFFFL) << 12 | (b.getY() & 0xFFFL);
+    }
+
+    /** Ближайшая обычная печка в r блоках (по загруженным чанкам); withCoal - только с готовым углём. */
+    private Block nearestFurnace(Player p, int r, int now) {
+        Location l = p.getLocation();
+        World w = p.getWorld();
+        int cx0 = l.getBlockX() >> 4, cz0 = l.getBlockZ() >> 4, cr = (r >> 4) + 1;
+        Block best = null;
+        double bd = r * r;
+        for (int cx = cx0 - cr; cx <= cx0 + cr; cx++) for (int cz = cz0 - cr; cz <= cz0 + cr; cz++) {
+            if (!w.isChunkLoaded(cx, cz)) continue;
+            for (org.bukkit.block.BlockState st : w.getChunkAt(cx, cz).getTileEntities(false)) {
+                if (st.getType() != Material.FURNACE) continue;
+                Block b = st.getBlock();
+                if (Math.abs(b.getY() - l.getY()) > 12) continue;
+                Integer ban = badFurnace.get(blockKey(b));
+                if (ban != null && ban > now) continue;
+                if (!insideBorder(w, b.getX(), b.getZ(), 8)) continue;
+                double d = b.getLocation().add(0.5, 0.5, 0.5).distanceSquared(l);
+                if (d < bd) { bd = d; best = b; }
+            }
+        }
+        return best;
+    }
+
+    private org.bukkit.inventory.FurnaceInventory furnaceInv(Block b) {
+        if (b == null || b.getType() != Material.FURNACE) return null;
+        org.bukkit.block.BlockState st = b.getState(false);
+        return st instanceof org.bukkit.block.Furnace ? ((org.bukkit.block.Furnace) st).getInventory() : null;
+    }
+
+    /** Есть брёвна (или в печке уже лежит уголь) и печка рядом - идём. */
+    private void trySmelt(Player p, int now) {
+        nextSmelt = now + 20 * 15;
+        PlayerInventory inv = p.getInventory();
+        int logs = Crafting.countTag(inv, true), planks = Crafting.countTag(inv, false);
+        Block f = nearestFurnace(p, 48, now);
+        if (f == null) { nextSmelt = now + 20 * 40; return; }
+        org.bukkit.inventory.FurnaceInventory fi = furnaceInv(f);
+        boolean ready = fi != null && fi.getResult() != null && PvoKit.isCoal(fi.getResult().getType());
+        if (!ready && !(logs >= 2 || logs >= 1 && planks >= 1)) return;
+        smeltFurnace = f;
+        smeltStage = 1;
+        smeltUntil = now + 20 * 30;
+        note(name + " идёт к печке у " + f.getX() + "," + f.getY() + "," + f.getZ() + (ready ? " за углём" : " пережечь брёвна в уголь"));
+    }
+
+    private void endSmelt(int now, int pause) {
+        smeltStage = 0;
+        nextSmelt = now + pause;
+        nav.clear();
+    }
+
+    private static int takeItems(PlayerInventory inv, java.util.function.Predicate<Material> what, int n) {
+        int got = 0;
+        for (int i = 0; i < 36 && got < n; i++) {
+            ItemStack it = inv.getItem(i);
+            if (it == null || it.hasItemMeta() || !what.test(it.getType())) continue;
+            int take = Math.min(n - got, it.getAmount());
+            got += take;
+            if (take >= it.getAmount()) inv.setItem(i, null);
+            else it.setAmount(it.getAmount() - take);
+        }
+        return got;
+    }
+
+    private static Material firstOf(PlayerInventory inv, java.util.function.Predicate<Material> what) {
+        for (int i = 0; i < 36; i++) {
+            ItemStack it = inv.getItem(i);
+            if (it != null && !it.hasItemMeta() && what.test(it.getType())) return it.getType();
+        }
+        return null;
+    }
+
+    /** Забрать готовый уголь из печки в инвентарь. */
+    private int collectCoal(Player p, org.bukkit.inventory.FurnaceInventory fi) {
+        ItemStack r = fi.getResult();
+        if (r == null || !PvoKit.isCoal(r.getType())) return 0;
+        int n = r.getAmount();
+        java.util.HashMap<Integer, ItemStack> left = p.getInventory().addItem(r.clone());
+        int back = 0;
+        for (ItemStack it : left.values()) back += it.getAmount();
+        if (back > 0) { ItemStack rest = r.clone(); rest.setAmount(back); fi.setResult(rest); }
+        else fi.setResult(null);
+        return n - back;
+    }
+
+    /**
+     * Загрузить печку: брёвна в верх (до 8), топливо - доски (одна доска пережигает полтора бревна),
+     * нет досок - бревно в доски. Возвращает, сколько брёвен положили.
+     */
+    private int loadFurnace(Player p, org.bukkit.inventory.FurnaceInventory fi) {
+        PlayerInventory inv = p.getInventory();
+        ItemStack in = fi.getSmelting();
+        if (in != null && !in.getType().isAir() && !Crafting.isLog(in.getType())) return 0; // чужое плавится - не трогаем
+        int logs = Crafting.countTag(inv, true);
+        if (logs <= 0) return 0;
+        int planks = Crafting.countTag(inv, false);
+        // Хотим k угля: нужно k брёвен и ceil(k/1.5) досок. Досок мало - одно бревно на доски (их 4).
+        int k = Math.min(8, logs);
+        if (planks < (int) Math.ceil(k / 1.5) && logs >= 2 && Crafting.planks(p.getWorld(), inv)) { logs--; planks += 4; k = Math.min(8, logs); }
+        k = Math.min(k, (int) Math.floor(planks * 1.5) + (fuelLeft(fi) > 0 ? 1 : 0));
+        if (k <= 0) return 0;
+        Material logType = in != null && !in.getType().isAir() ? in.getType() : firstOf(inv, Crafting::isLog);
+        if (logType == null) return 0;
+        int have = in != null && !in.getType().isAir() ? in.getAmount() : 0;
+        int put = takeItems(inv, m -> m == logType, Math.min(k, 64 - have));
+        if (put <= 0) return 0;
+        fi.setSmelting(new ItemStack(logType, have + put));
+        int needFuel = (int) Math.ceil((have + put) / 1.5);
+        ItemStack fuel = fi.getFuel();
+        int fuelHave = fuel != null && Crafting.isPlanks(fuel.getType()) ? fuel.getAmount() : 0;
+        if (fuel == null || fuel.getType().isAir() || Crafting.isPlanks(fuel.getType())) {
+            Material pl = fuel != null && Crafting.isPlanks(fuel.getType()) ? fuel.getType() : firstOf(inv, Crafting::isPlanks);
+            if (pl != null && needFuel > fuelHave) {
+                int add = takeItems(inv, m -> m == pl, Math.min(needFuel - fuelHave, 64 - fuelHave));
+                if (add > 0) fi.setFuel(new ItemStack(pl, fuelHave + add));
+            }
+        }
+        return put;
+    }
+
+    private static int fuelLeft(org.bukkit.inventory.FurnaceInventory fi) {
+        org.bukkit.inventory.InventoryHolder h = fi.getHolder();
+        return h instanceof org.bukkit.block.Furnace ? ((org.bukkit.block.Furnace) h).getBurnTime() : 0;
+    }
+
+    /** Шаг у печки. true - тик занят. */
+    private boolean smeltStep(Player p, int now) {
+        org.bukkit.inventory.FurnaceInventory fi = furnaceInv(smeltFurnace);
+        if (fi == null || now > smeltUntil || !smeltFurnace.getWorld().equals(p.getWorld())) {
+            if (smeltFurnace != null && smeltStage == 1) badFurnace.put(blockKey(smeltFurnace), now + 20 * 120);
+            endSmelt(now, 20 * 20);
+            return false;
+        }
+        // Враг на виду - уголь подождёт (что положили, допечётся).
+        if (target != null && target.visible || !(calmGoal() || goal == Goal.CENTER)) { endSmelt(now, 20 * 20); return false; }
+        Location l = p.getLocation();
+        Location c = smeltFurnace.getLocation().add(0.5, 0.5, 0.5);
+        double dist = c.distance(p.getEyeLocation());
+        if (smeltStage == 1 || smeltStage == 3 && dist > 4.2) {
+            if (dist > 3.6) {
+                nav.setGoal(c, 2);
+                Navigator.Move m = nav.tick(p, now);
+                if (nav.getFailures() >= 3) { badFurnace.put(blockKey(smeltFurnace), now + 20 * 120); endSmelt(now, 20 * 10); return false; }
+                double dx = m.active && nav.hasPath() ? m.dx : c.getX() - l.getX(), dz = m.active && nav.hasPath() ? m.dz : c.getZ() - l.getZ();
+                motor.turn(p, Motor.yawTo(dx, dz), 0f, skill.turnSpeed);
+                motor.drive(p, dx, dz, 1.0, 0f, m.jump || BotNms.horizontalCollision(p) && BotNms.onGround(p), false);
+                return true;
+            }
+            if (smeltStage == 1) smeltStage = 2;
+        }
+        Location eye = p.getEyeLocation();
+        double cx = c.getX() - eye.getX(), cy = c.getY() - eye.getY(), cz = c.getZ() - eye.getZ();
+        if (smeltStage == 2 || smeltStage == 4) {
+            // Открыть печку: навестись и ПКМ по ней (не присев - иначе поставим блок из руки).
+            motor.stop(p);
+            BotNms.sneak(p, false);
+            if (!motor.aim(p, Motor.yawTo(cx, cz), Motor.pitchTo(cx, cy, cz), 8f)) return true;
+            if (smeltOpenAt <= 0) {
+                BotNms.useItemOn(p, smeltFurnace.getX(), smeltFurnace.getY(), smeltFurnace.getZ(), faceToward(smeltFurnace, eye));
+                smeltOpenAt = now;
+                return true;
+            }
+            if (now - smeltOpenAt < 12) return true; // перекладывает
+            smeltOpenAt = 0;
+            int got = collectCoal(p, fi);
+            int put = smeltStage == 2 ? loadFurnace(p, fi) : 0;
+            p.closeInventory();
+            ItemStack in = fi.getSmelting();
+            boolean cooking = in != null && Crafting.isLog(in.getType()) && (fuelLeft(fi) > 0 || fi.getFuel() != null);
+            if (got > 0) note(name + " забрал из печки " + got + " угля");
+            if (put > 0) note(name + " положил в печку " + put + " брёвен (осталось брёвен " + Crafting.countTag(p.getInventory(), true)
+                + ", досок " + Crafting.countTag(p.getInventory(), false) + ")");
+            if (!cooking || PvoKit.coal(p.getInventory()) >= 6 && smeltStage == 4) { endSmelt(now, 20 * 40); return false; }
+            // Ждём рядом: бревно пережигается 10 секунд.
+            smeltStage = 3;
+            smeltUntil = now + Math.min(20 * 90, in.getAmount() * 200 + 60);
+            smeltOpenAt = now; // когда загрузили
+            return true;
+        }
+        // 3: ждём у печки, оглядываемся; угля набралось 4 (или всё допеклось) - забираем.
+        motor.stop(p);
+        BotNms.sneak(p, false);
+        prepareWeapon(p, 30);
+        Location look = attention(p, now, true);
+        if (look != null) motor.turn(p, yawTo(p, look), pitchTo(p, look), Math.min(skill.turnSpeed, 12f));
+        ItemStack r = fi.getResult();
+        ItemStack in = fi.getSmelting();
+        int ready = r != null && PvoKit.isCoal(r.getType()) ? r.getAmount() : 0;
+        if (ready >= 4 || ready > 0 && (in == null || in.getType().isAir()) || now - smeltOpenAt > 20 * 50 && ready > 0) {
+            smeltStage = 4;
+            smeltOpenAt = 0;
+        }
+        return true;
+    }
+
+    /** Грань блока, обращённая к глазам (номер для useItemOn: 0 низ, 1 верх, 2 север, 3 юг, 4 запад, 5 восток). */
+    private static int faceToward(Block b, Location eye) {
+        double dx = eye.getX() - (b.getX() + 0.5), dy = eye.getY() - (b.getY() + 0.5), dz = eye.getZ() - (b.getZ() + 0.5);
+        double ax = Math.abs(dx), ay = Math.abs(dy), az = Math.abs(dz);
+        if (ay > ax && ay > az) return dy > 0 ? 1 : 0;
+        if (ax > az) return dx > 0 ? 5 : 4;
+        return dz > 0 ? 3 : 2;
     }
 
     private int meleeMoodAt;
@@ -5814,7 +6282,7 @@ public final class Bot {
         }
         if (now - stillTick < 300) return;
         stillTick = now;
-        if (rides.active() || chestOpenAt >= 0 || now < busyUntil || p.isInsideVehicle()) return;
+        if (rides.active() || chestOpenAt >= 0 || now < busyUntil || p.isInsideVehicle() || smeltStage > 0 || pvoStage > 0) { stillTick = now; return; }
         if (now - lastTunnel < 40 && digCount < 25) return; // прокапываемся - это не зависание
         switch (goal) {
             case LOOT: case PICKUP: case ROAM: case FOLLOW: case HUNT: case AIRDROP: case SHARE: case ZONE: case PLAN:
@@ -6378,6 +6846,9 @@ public final class Bot {
         if (Items.isBuildBlock(it) && Builder.blockCount(p) < 48) v = Math.max(v, 7);
         if (isFallSaver(it) && fallSaverCount(p) == 0) v = Math.max(v, 20);
         if (isRiftItem(it)) v = Math.max(v, 18);
+        // Уголь - топливо для ПВО; нет угля - брёвна, пережечь в печке.
+        if (PvoKit.isCoal(it.getType()) && !it.hasItemMeta() && pvoOwner(p)) v = Math.max(v, PvoKit.coal(p.getInventory()) < 16 ? 14 : 6);
+        if (Crafting.isLog(it.getType()) && !it.hasItemMeta() && PvoKit.coal(p.getInventory()) < 2 && pvoOwner(p)) v = Math.max(v, 9);
         if (k == Items.Kind.CUSTOM && Items.customType(it) == Items.Custom.AMMO && hasAnyGun(p)) v = Math.max(v, 14);
         return v;
     }
@@ -6385,6 +6856,7 @@ public final class Bot {
     private double value(ItemStack it) {
         if (it == null || it.getType().isAir()) return 0;
         if (Rides.vehicleItem(it) != null) return 22; // техника MilitaryCraft
+        if (PvoKit.isTurretItem(it)) return 24; // ПВО MilitaryCraft
         if (isVest(it)) return 24; // пояс шахида: на крайний случай
         if (isFallSaver(it)) return 12; // парашют, зелье медленного падения
         if (Leap.isGear(it)) return 16;  // крюк-кошка, ранец
@@ -7466,7 +7938,8 @@ public final class Bot {
             if (it == null || it.getType().isAir()) continue;
             if (hooks.isNukeButton(it) || it.getType() == Material.FILLED_MAP) continue;
             if (Rides.vehicleItem(it) != null) continue;
-            if (isFallSaver(it) || Leap.isGear(it) || isRiftItem(it)) continue; // держим, пока не понадобится
+            if (isFallSaver(it) || Leap.isGear(it) || isRiftItem(it) || PvoKit.isTurretItem(it)) continue; // держим, пока не понадобится
+            if (PvoKit.isCoal(it.getType()) && pvoOwner(p)) continue; // топливо для ПВО
             if (now() < busyUntil && i == inv.getHeldItemSlot()) continue;
             Items.Kind k = Items.kind(it, hooks);
             if (Items.isBuildBlock(it)) {
@@ -8470,7 +8943,9 @@ public final class Bot {
         PlayerInventory inv = p.getInventory();
         World w = p.getWorld();
         int blocks = Builder.blockCount(p);
-        if (blocks < 40 && Crafting.countTag(inv, true) > 0 && Crafting.planks(w, inv)) {
+        // Брёвна для древесного угля (ПВО без топлива) на доски не пускаем.
+        boolean keepLogs = PvoKit.coal(inv) < 2 && Crafting.countTag(inv, true) <= 9 && pvoOwner(p);
+        if (blocks < 40 && !keepLogs && Crafting.countTag(inv, true) > 0 && Crafting.planks(w, inv)) {
             craftUntil = now + 10 + rnd.nextInt(10);
             craftLook = null;
             return;
@@ -8834,7 +9309,7 @@ public final class Bot {
         return builder.isMining() || now - lastTunnel < 40 || chestOpenAt >= 0 || now < busyUntil || now < craftUntil
             || now < typingUntil || now < gatherUntil || now < climbUntil || now < ladderUntil || leap != null || leapDest != null
             || rides.active() || p.isInsideVehicle() || now < escapeUntil || pitMode || glancing(now) || now < stillUntil
-            || now < wanderUntil || gadgetSpot != null || mirrorAt >= 0;
+            || now < wanderUntil || gadgetSpot != null || mirrorAt >= 0 || pvoStage > 0 || smeltStage > 0;
     }
 
     private int nextRules, idleSince, outsideSince = -1, lavaSince = -1, waterSince = -1, unarmedSince = -1;
@@ -8964,7 +9439,7 @@ public final class Bot {
         Player p = player();
         int now = mgr.now();
         String t = target == null ? "-" : target.entity.getName() + (target.visible ? "(v)" : "");
-        String modes = (now < escapeUntil ? " ловушка" : "") + (pitMode ? " яма" : "") + (now < climbUntil ? " лестница" : "")
+        String modes = (now < escapeUntil ? " ловушка" : "") + (pitMode ? " яма" : "") + (now < climbUntil ? " лестница" : "") + (pvoStage > 0 ? " пво=" + pvoStage : "") + (smeltStage > 0 ? " печь=" + smeltStage : "")
             + (now < wanderUntil ? " свой-путь" : "") + (platformChecks > 0 ? " постройка" + platformChecks : "") + (builder.isMining() ? " копает" : "")
             + (leap != null ? (leap.hook ? " крюк" : " ранец") + (leapPhase == 0 ? "-цель" : "-полёт") : "")
             + (now < typingUntil ? " печатает" : "") + (now < craftUntil ? " крафт" : "") + (now < ladderUntil ? " лестницы" : "")

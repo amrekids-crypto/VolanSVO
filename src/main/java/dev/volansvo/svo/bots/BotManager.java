@@ -457,6 +457,19 @@ public final class BotManager implements Listener {
             Location l = bp.getLocation();
             lines.add(String.format(java.util.Locale.ROOT, "где: %s %.1f %.1f %.1f (блок %s, под ногами %s)", l.getWorld().getName(),
                 l.getX(), l.getY(), l.getZ(), l.getBlock().getType(), l.clone().add(0, -0.2, 0).getBlock().getType()));
+            StringBuilder inv = new StringBuilder("инвентарь:");
+            for (int i = 0; i < 36; i++) {
+                org.bukkit.inventory.ItemStack it = bp.getInventory().getItem(i);
+                if (it == null || it.getType().isAir()) continue;
+                inv.append(' ').append(PvoKit.isTurretItem(it) ? "ПВО" : it.getType().name().toLowerCase()).append('x').append(it.getAmount());
+            }
+            lines.add(inv.toString());
+            Object t = PvoKit.available() ? PvoKit.ownTurret(bp, 3000) : null;
+            if (t != null) {
+                Location a = PvoKit.anchor(t);
+                lines.add("своя ПВО: " + (a == null ? "?" : a.getBlockX() + "," + a.getBlockY() + "," + a.getBlockZ()) + " топливо=" + PvoKit.fuelCount(t)
+                    + " горит=" + PvoKit.burnTime(t) + " СВО=" + PvoKit.svoMode(t));
+            }
         }
         lines.addAll(b.dump());
         try {

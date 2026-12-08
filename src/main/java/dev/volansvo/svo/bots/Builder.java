@@ -216,13 +216,15 @@ final class Builder {
 
     static int blockSlot(Player p) {
         PlayerInventory inv = p.getInventory();
-        int best = -1, bestAmount = 0;
+        int best = -1, bestAmount = 0, log = -1;
         for (int i = 0; i < 36; i++) {
             ItemStack it = inv.getItem(i);
             if (!Items.isBuildBlock(it)) continue;
+            // Брёвна - в последнюю очередь: из них доски, лестницы и древесный уголь.
+            if (Crafting.isLog(it.getType())) { if (log < 0) log = i; continue; }
             if (it.getAmount() > bestAmount) { bestAmount = it.getAmount(); best = i; }
         }
-        return best;
+        return best >= 0 ? best : log;
     }
 
     static int blockCount(Player p) {
