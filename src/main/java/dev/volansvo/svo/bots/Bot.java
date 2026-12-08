@@ -3816,6 +3816,7 @@ public final class Bot {
      */
     /** До какого тика прокапываемся из застройки (путь ломает и долгие блоки). */
     private int digOutUntil = -1, passageRetryAt, ledgeCheckAt;
+    private boolean ledgeJump;
 
     private void checkTrapped(Player p, int now) {
         if (now < escapeUntil) return;
@@ -3901,13 +3902,12 @@ public final class Bot {
         // Уступ или крыша с открытым краем: игрок просто спрыгнет (пока здоровья хватает с запасом),
         // а не будет полминуты ковырять стену.
         if (!below && now - trapSince >= 20 * 8 && now >= ledgeCheckAt && !(nav.hasPath() && nav.reaches())
-                && g.distanceSquared(trapAnchor) >= 8 * 8 && !bans.banned("ledge", now)) {
+                && g.distanceSquared(trapAnchor) >= 8 * 8 && g.getY() < p.getLocation().getY() + 2 && !bans.banned("ledge", now)) {
             ledgeCheckAt = now + 20 * 4;
             if (bestDropEdge(p, null, Math.max(4, p.getHealth() - 8), 8) != null) {
                 bans.ban("ledge", 20 * 30, now, null);
+                ledgeJump = true;
                 startEscape(p, now, false, false, g);
-                escapeJump = true;
-                note(name + " на уступе, спрыгиваю");
                 return;
             }
         }
@@ -3937,7 +3937,9 @@ public final class Bot {
         escapeGoal = g == null ? null : g.clone();
         if (below) bans.ban("below", 20 * 40, now, null);
         if (platform) platformChecks = 0;
-        escapeJump = below || platform || crumbs.size() < 3;
+        escapeJump = below || platform || crumbs.size() < 3 || ledgeJump;
+        boolean ledge = ledgeJump;
+        ledgeJump = false;
         escapePhaseStart = now;
         escapeBestTick = now;
         escapeBest = Double.MAX_VALUE;
@@ -3946,7 +3948,7 @@ public final class Bot {
         escapeDrop = null;
         fallPrepTried = false;
         nav.clear();
-        note(name + " застрял" + (below ? " (цель внизу)" : platform ? " (летающая постройка)" : "")
+        note(name + " застрял" + (below ? " (цель внизу)" : platform ? " (летающая постройка)" : ledge ? " на уступе" : "")
             + ", выхожу " + (escapeJump ? "прыжком" : "назад по своим следам"));
     }
 
