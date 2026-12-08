@@ -1206,6 +1206,11 @@ public final class Bot {
             return Goal.ZONE;
         }
 
+        // Начал есть или лечиться - доедаем (иначе погоня брала оружие в руку, еда обрывалась,
+        // и бот минутами «ел» с тем же голодом). Прерываемся, только если бьют вплотную.
+        if (goal == Goal.HEAL && now < healCommitUntil && p.isHandRaised()
+                && !(target != null && target.visible && target.last.distance(p.getLocation()) < 3.5 && now - lastHurt < 20)) return Goal.HEAL;
+
         // 4б. Видим/слышим вражеский дрон, рядом динамит - убегаем, лучше под крышу.
         // Дрон висит на месте и не нападает (застрявшая самонаводка, брошенный пилотом дрон): после
         // 12 с уклонения перестаём на него оглядываться, иначе бот стоял в укрытии минутами.
@@ -1648,6 +1653,7 @@ public final class Bot {
         // Ставим мину или турель (план, засада у сундука, мина за собой при отходе).
         if (gadgetSpot != null && (calmGoal() || goal == Goal.EVADE) && gadgetStep(p, now)) return;
         if (riftStage > 0 && riftStep(p, now)) return;
+        if (pressBlock != null && pressStep(p, now)) return;
 
         // Застряли (крыша без спуска, тупик) - выходим тем же путём или спрыгиваем.
         if (now < escapeUntil && goal != Goal.FIGHT && goal != Goal.DODGE && goal != Goal.EVADE
@@ -2927,6 +2933,51 @@ public final class Bot {
         return n;
     }
 
+    private Block pressBlock;
+    private int pressUntil, pressRetryAt;
+
+    /** Кнопка или рычаг в досягаемости (4.4 блока от глаз) и на виду. */
+    private Block nearbySwitch(Player p) {
+        Location eye = p.getEyeLocation();
+        World w = p.getWorld();
+        Block best = null;
+        double bd = 4.4 * 4.4;
+        for (int dx = -4; dx <= 4; dx++) for (int dy = -2; dy <= 3; dy++) for (int dz = -4; dz <= 4; dz++) {
+            Block b = w.getBlockAt(eye.getBlockX() + dx, eye.getBlockY() + dy, eye.getBlockZ() + dz);
+            String t = b.getType().name();
+            if (!t.endsWith("_BUTTON") && !t.equals("LEVER")) continue;
+            Location c = b.getLocation().add(0.5, 0.5, 0.5);
+            double d = c.distanceSquared(eye);
+            if (d >= bd) continue;
+            org.bukkit.util.Vector dir = c.toVector().subtract(eye.toVector());
+            org.bukkit.util.RayTraceResult hit = w.rayTraceBlocks(eye, dir.normalize(), Math.sqrt(d) + 0.5, org.bukkit.FluidCollisionMode.NEVER, false);
+            if (hit == null || hit.getHitBlock() == null || !hit.getHitBlock().equals(b)) continue;
+            bd = d;
+            best = b;
+        }
+        return best;
+    }
+
+    /** Навестись на кнопку/рычаг и нажать. true - тик занят. */
+    private boolean pressStep(Player p, int now) {
+        Block b = pressBlock;
+        if (b == null || now > pressUntil || (!b.getType().name().endsWith("_BUTTON") && b.getType() != Material.LEVER)) { pressBlock = null; return false; }
+        Location eye = p.getEyeLocation();
+        double cx = b.getX() + 0.5 - eye.getX(), cy = b.getY() + 0.5 - eye.getY(), cz = b.getZ() + 0.5 - eye.getZ();
+        motor.stop(p);
+        if (!motor.aim(p, Motor.yawTo(cx, cz), Motor.pitchTo(cx, cy, cz), 6f)) return true;
+        int face = Math.abs(cy) > Math.max(Math.abs(cx), Math.abs(cz)) ? (cy > 0 ? 0 : 1)
+            : Math.abs(cx) >= Math.abs(cz) ? (cx > 0 ? 4 : 5) : (cz > 0 ? 2 : 3);
+        int slot = freeHandSlot(p);
+        if (slot >= 0) hold(p, slot, now);
+        BotNms.useItemOn(p, b.getX(), b.getY(), b.getZ(), face);
+        p.swingMainHand();
+        pressBlock = null;
+        trapSince = now; // дадим проходу открыться и поищем путь заново
+        nav.clear();
+        return true;
+    }
+
     private static boolean walkable(World w, int x, int y, int z) {
         Block f = w.getBlockAt(x, y, z), h = w.getBlockAt(x, y + 1, z), floor = w.getBlockAt(x, y - 1, z);
         if (f.isLiquid() || h.isLiquid() || floor.isPassable() && f.isPassable()) return false; // вода, лава, нет пола
@@ -3772,6 +3823,17 @@ public final class Bot {
         if (g != null && !g.getWorld().equals(l.getWorld())) g = null;
         // Заперты в комнате с дверью или калиткой - открываем и пробуем путь заново.
         // Один раз на ловушку: иначе бот без конца «открывает» ту же калитку и не ищет выход.
+        // Тайник с дверью на поршнях: кнопка или рычаг рядом - жмём (как игрок, который ищет выход).
+        if (now - trapSince >= 20 * 8 && now >= pressRetryAt && pressBlock == null) {
+            Block sw = nearbySwitch(p);
+            pressRetryAt = now + 20 * 15;
+            if (sw != null) {
+                pressBlock = sw;
+                pressUntil = now + 40;
+                note(name + " застрял, жму " + sw.getType().name().toLowerCase() + " у " + sw.getX() + "," + sw.getY() + "," + sw.getZ());
+                return;
+            }
+        }
         if (now - trapSince >= 20 * 6 && now >= passageRetryAt && openNearbyPassages(p, now) > 0) {
             passageRetryAt = now + 20 * 40;
             trapSince = now;
@@ -4683,6 +4745,9 @@ public final class Bot {
         if (launcher && d > 9) return Weapon.LAUNCHER;
         if ((bow || xbow) && d > 6) return bow ? Weapon.BOW : Weapon.CROSSBOW;
         if (launcher) return Weapon.LAUNCHER;
+        // Враг дальше, чем бьёт наш ствол: подходим со стволом в руке, а не с пустыми руками.
+        if (d > 3.5 && auto >= 0) return Weapon.AUTO;
+        if (d > 3.5 && shotgun >= 0) return Weapon.SHOTGUN;
         return Weapon.MELEE;
     }
 
@@ -4713,6 +4778,28 @@ public final class Bot {
             if (w.getBlockAt(x, y, z).isLiquid()) return wetCached = true;
         }
         return false;
+    }
+
+    /** Ближайшая к точке клетка на суше в радиусе r (по высоте ±3), или null. */
+    private static Location dryNear(Location c, int r) {
+        World w = c.getWorld();
+        int bx = c.getBlockX(), by = c.getBlockY(), bz = c.getBlockZ();
+        Location best = null;
+        double bd = Double.MAX_VALUE;
+        for (int dx = -r; dx <= r; dx++) for (int dz = -r; dz <= r; dz++) {
+            double fd = dx * dx + dz * dz;
+            if (fd >= bd || fd > r * r) continue;
+            int x = bx + dx, z = bz + dz;
+            if (!w.isChunkLoaded(x >> 4, z >> 4)) continue;
+            for (int y = by + 3; y >= by - 3; y--) {
+                Block floor = w.getBlockAt(x, y - 1, z), feet = w.getBlockAt(x, y, z), head = w.getBlockAt(x, y + 1, z);
+                if (floor.isPassable() || floor.isLiquid() || !feet.isPassable() || feet.isLiquid() || !head.isPassable() || head.isLiquid()) continue;
+                bd = fd;
+                best = new Location(w, x + 0.5, y, z + 0.5);
+                break;
+            }
+        }
+        return best;
     }
 
     /** Ближайшее место на суше (пол твёрдый, ноги и голова не в воде) в радиусе r, или null. */
@@ -6353,9 +6440,12 @@ public final class Bot {
             busyUntil = now + 88;
         } else {
             busyUntil = now + 40;
+            healCommitUntil = now + 42;
         }
         return true;
     }
+
+    private int healCommitUntil;
 
     private int findHeal(Player p) {
         PlayerInventory inv = p.getInventory();
@@ -8180,6 +8270,12 @@ public final class Bot {
             default:
         }
         if (pt == null || !insideBorder(w, pt.getX(), pt.getZ(), zoneKeep())) return null;
+        // Позиция в озере или реке - переносим на ближайший берег (держать её вплавь бессмысленно).
+        if (pt.getBlock().isLiquid() || pt.clone().add(0, -0.5, 0).getBlock().isLiquid()) {
+            Location dry = dryNear(pt, 12);
+            if (dry == null) return null;
+            pt = dry;
+        }
         planPoint = pt;
         planPointUntil = now + 20 * (25 + (int) (persona.patience * 60));
         planHoldSince = -1;
