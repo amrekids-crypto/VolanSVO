@@ -1529,7 +1529,9 @@ public final class Bot {
     private double lootNeed(Player p, int now) {
         double gear = bestWeaponFactor(p) * 10 + Math.min(20, armorTotal(p)) + Math.min(9, countHeals(p) * 3)
             + (hasArrows(p) || countCustom(p, Items.Custom.AMMO) > 0 ? 2 : 0);
-        return Math.max(0, Math.min(1, 1 - gear / persona.lootSatiation));
+        double need = Math.max(0, Math.min(1, 1 - gear / persona.lootSatiation));
+        // Без оружия в броне сидеть на позиции незачем: игрок сперва найдёт хоть что-то, чем драться.
+        return bestWeaponFactor(p) <= 0.5 ? Math.max(need, 0.5) : need;
     }
 
     /** Чем ближе конец матча, тем важнее план, а не лут. */
@@ -3813,13 +3815,17 @@ public final class Bot {
      * прыгаем с того края, где упасть безопаснее всего.
      */
     /** До какого тика прокапываемся из застройки (путь ломает и долгие блоки). */
-    private int digOutUntil = -1, passageRetryAt;
+    private int digOutUntil = -1, passageRetryAt, ledgeCheckAt;
 
     private void checkTrapped(Player p, int now) {
         if (now < escapeUntil) return;
         if (now < gatherUntil) { trapSince = now; return; } // добываем блоки на месте - это не ловушка
         // Сменилась цель (бой -> уход от зоны): кружение ради старой цели ловушкой не считаем.
-        if (goal != trapGoal) { trapGoal = goal; trapAnchor = null; }
+        // Но если с прошлой цели стоим на месте (уступ, яма) - это та же ловушка, счёт не сбрасываем.
+        if (goal != trapGoal) {
+            trapGoal = goal;
+            if (trapAnchor == null || !trapAnchor.getWorld().equals(p.getWorld()) || trapAnchor.distanceSquared(p.getLocation()) > 3 * 3) trapAnchor = null;
+        }
         if (pitMode || now < climbUntil) { trapAnchor = null; platformChecks = 0; return; }
         Location l = p.getLocation();
         // Летающая постройка: под полом пустота. Побыли на ней ~12 секунд, а цель не тут - слезаем.
@@ -3891,6 +3897,19 @@ public final class Bot {
         if (below && now >= localTryAt && now >= wanderUntil && platformChecks == 0) {
             localTryAt = now + 20 * 8;
             if (startLocalPath(p, now, "цель внизу (" + goal + ")")) return;
+        }
+        // Уступ или крыша с открытым краем: игрок просто спрыгнет (пока здоровья хватает с запасом),
+        // а не будет полминуты ковырять стену.
+        if (!below && now - trapSince >= 20 * 8 && now >= ledgeCheckAt && !(nav.hasPath() && nav.reaches())
+                && g.distanceSquared(trapAnchor) >= 8 * 8 && !bans.banned("ledge", now)) {
+            ledgeCheckAt = now + 20 * 4;
+            if (bestDropEdge(p, null, Math.max(4, p.getHealth() - 8), 8) != null) {
+                bans.ban("ledge", 20 * 30, now, null);
+                startEscape(p, now, false, false, g);
+                escapeJump = true;
+                note(name + " на уступе, спрыгиваю");
+                return;
+            }
         }
         // Застроены (комната без выхода, свои следы не выводят): ищем выход, где ломать меньше
         // всего, разрешая ломать руками и доски, и терракоту, и камень. Пока копаем - не прыгаем.
