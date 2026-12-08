@@ -3183,6 +3183,9 @@ public final class Bot {
                     while (bottom > fy - 48 && climbable(w.getBlockAt(x, bottom - 1, z).getType())) bottom--;
                     while (top < fy + 48 && climbable(w.getBlockAt(x, top + 1, z).getType())) top++;
                     if (up ? top < fy + 2 : bottom > fy - 3) break; // в нужную сторону не ведёт
+                    // Вниз: над верхом столба должно быть место встать (люк не мешает, а крыша из ступенек мешает).
+                    if (!up && (!clearOrHatch(w.getBlockAt(x, top + 1, z)) || !clearOrHatch(w.getBlockAt(x, top + 2, z)))) break;
+                    if (badClimb.containsKey(((long) x << 32) ^ (z & 0xffffffffL)) && badClimb.get(((long) x << 32) ^ (z & 0xffffffffL)) > now) break;
                     double d = (x - bx) * (x - bx) + (z - bz) * (z - bz) + 2 * Math.abs((up ? top : bottom) - g.getY());
                     if (d < best) { best = d; climbX = x; climbZ = z; climbBottom = bottom; climbTop = top; found = true; }
                     break;
@@ -3192,9 +3195,32 @@ public final class Bot {
         if (!found) { bans.ban("climb", 20 * 8, now, null); return; }
         climbUp = up;
         climbUntil = now + 20 * 45;
+        climbBest = Double.MAX_VALUE;
+        climbBestAt = now;
         nav.clear();
         note(name + " лезет " + (up ? "вверх" : "вниз") + " по " + w.getBlockAt(climbX, up ? climbBottom : climbTop, climbZ).getType()
             + " у " + climbX + "," + climbZ + " (" + climbBottom + ".." + climbTop + ")");
+    }
+
+    private double climbBest;
+    private int climbBestAt;
+    /** Столбы, к которым не смогли подойти: x,z -> до какого тика не пробуем. */
+    private final java.util.HashMap<Long, Integer> badClimb = new java.util.HashMap<Long, Integer>();
+
+    private static boolean clearOrHatch(Block b) {
+        return b.isPassable() || b.getType().name().endsWith("_TRAPDOOR");
+    }
+
+    /** Подходим к столбу и 5 с не приблизились (крыша, решётка, обрыв): бросаем этот столб на 2 минуты. */
+    private boolean climbApproachStuck(Player p, int now, double cx, double cz) {
+        Location l = p.getLocation();
+        double d = Math.hypot(cx - l.getX(), cz - l.getZ()) + Math.abs((climbUp ? climbBottom : climbTop + 1) - l.getY()) * 0.5;
+        if (d < climbBest - 0.5) { climbBest = d; climbBestAt = now; return false; }
+        if (now - climbBestAt < 20 * 5) return false;
+        badClimb.put(((long) climbX << 32) ^ (climbZ & 0xffffffffL), now + 20 * 120);
+        note(name + " к лестнице у " + climbX + "," + climbZ + " не подойти - бросаю");
+        stopClimb(p, now, 20 * 8);
+        return true;
     }
 
     private void stopClimb(Player p, int now, int ban) {
@@ -3236,6 +3262,7 @@ public final class Bot {
             if (!inColumn) {
                 if (l.getY() > climbBottom + 1.5 && BotNms.onGround(p)) { stopClimb(p, now, 20 * 10); return false; } // слезли не туда
                 // Подходим к низу столба.
+                if (climbApproachStuck(p, now, cx, cz)) return false;
                 nav.setGoal(new Location(w, cx, climbBottom, cz), 0);
                 Navigator.Move m = nav.tick(p, now);
                 double dx = m.active && nav.hasPath() ? m.dx : cx - l.getX(), dz = m.active && nav.hasPath() ? m.dz : cz - l.getZ();
@@ -3268,6 +3295,7 @@ public final class Bot {
         if (!inColumn) {
             if (l.getY() < climbTop - 0.5 && BotNms.onGround(p)) { stopClimb(p, now, 20 * 10); return false; }
             // Подходим к верху столба и шагаем на него.
+            if (climbApproachStuck(p, now, cx, cz)) return false;
             double dx = cx - l.getX(), dz = cz - l.getZ();
             if (Math.hypot(dx, dz) > 1.6) {
                 nav.setGoal(new Location(w, cx, climbTop + 1, cz), 1);
@@ -4722,7 +4750,9 @@ public final class Bot {
         // ствол и есть. Дальше - по настроению; стрелять всё равно любим больше.
         if (meleeSlot >= 0 && melee >= 8 && (wet && !gun ? d <= 12 : d <= 2.6 || d <= 5.0 && meleeMood(now))) return Weapon.MELEE;
         if (auto >= 0 && d <= 3.2 && melee >= 9 && !gun) return Weapon.MELEE;
-        boolean thr = find(p, Items.Kind.THROW_DAMAGE) >= 0 && now >= nextThrow;
+        // Гранаты - только в игроков (на чешуйницу или бандита их не тратим).
+        boolean thr = find(p, Items.Kind.THROW_DAMAGE) >= 0 && now >= nextThrow
+            && target != null && target.entity instanceof Player;
         int custom = findLearnedCustom(p, now);
 
         // Винтовка/пистолет MilitaryCraft сильнее любого меча даже в упор. Ближний бой -
@@ -6241,7 +6271,8 @@ public final class Bot {
             return false;
         }
         if (now - mobFightSince < 20 * 15) return false;
-        boolean hopeless = mobHp0 - le.getHealth() < 2 && now - lastHurt < 20 * 6;
+        // Не раним 15 с (моб в блоке, за решёткой, мы застряли) - бросаем, бьёт он нас или нет.
+        boolean hopeless = mobHp0 - le.getHealth() < 2;
         mobFightSince = now;
         mobHp0 = le.getHealth();
         if (!hopeless) return false;
@@ -6249,7 +6280,7 @@ public final class Bot {
         target = null;
         droneThreat = le.getLocation().clone();
         droneThreatUntil = now + 20 * 4;
-        note(name + " бой с " + le.getName() + " не идёт (не раню, а меня бьют) - ухожу");
+        note(name + " бой с " + le.getName() + " не идёт (за 15 с не ранил) - бросаю");
         return true;
     }
 
