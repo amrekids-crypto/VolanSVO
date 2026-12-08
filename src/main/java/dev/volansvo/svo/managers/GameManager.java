@@ -2454,6 +2454,12 @@ public class GameManager {
         gameWorld.setGameRule(GameRule.DO_MOB_SPAWNING, false);
         // ВАЖНО: смерть не должна сохранять лут (мир клонируется из лобби, где keepInventory мог быть true).
         gameWorld.setGameRule(GameRule.KEEP_INVENTORY, false);
+        // Восток: в исходной карте выключен mobGriefing, и взрывы-«мобы» (метеорная пушка, криперы)
+        // не ломали блоки. Включаем только в клоне игры, исходный мир east не трогаем.
+        dev.volansvo.svo.maps.MapData griefMap = plugin.getMapManager().getActiveMap();
+        if (griefMap != null && "east".equals(griefMap.getId())) {
+            gameWorld.setGameRule(GameRule.MOB_GRIEFING, true);
+        }
         overtime = false;
 
         // ВАЖНО: игру переводим в ACTIVE и запускаем таймер ДО спавна Жириновского.
