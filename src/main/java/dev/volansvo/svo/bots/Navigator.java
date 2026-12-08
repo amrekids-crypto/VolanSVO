@@ -146,6 +146,8 @@ public final class Navigator {
     java.util.function.DoubleBinaryOperator threatCost;
     /** Открыть дверь или калитку на пути (руками бота, ПКМ). */
     java.util.function.Predicate<Block> opener;
+    /** Переключить дверь кликом (закрыть открытую, если её створка поперёк прохода). */
+    java.util.function.Predicate<Block> toggler;
     private int unstuckTicks = 0;
     private float unstuckStrafe = 0f;
 
@@ -426,6 +428,19 @@ public final class Navigator {
         }
         boolean drop = s != null && s.move == PathStep.DESCEND && pos.getY() - s.y > 1.5;
         m.sprintOk = !inWater && !drop && (run || isStraight());
+
+        // Впереди 5+ блоков глубокой воды: ныряем и плывём спринтом (втрое быстрее гребков у
+        // поверхности, так переплывают игроки). Воздух кончается - всплываем; у берега - как обычно.
+        if (inWater && smart && steps != null && fastSwimAhead(pos)) {
+            int bx = pos.getBlockX(), bz = pos.getBlockZ();
+            boolean under = Cell.kind(live.type(bx, (int) Math.floor(pos.getY() + 1.62), bz)) == Cell.WATER;
+            boolean deepHere = Cell.kind(live.type(bx, (int) Math.floor(pos.getY()) - 1, bz)) == Cell.WATER;
+            m.sprintOk = true;
+            m.sprintMust = true;
+            if (p.getRemainingAir() < 90) { m.jump = true; m.lookPitch = -35f; }
+            else if (!under) { m.jump = false; m.lookPitch = 40f; }
+            else { m.jump = false; m.lookPitch = deepHere ? 6f : -8f; }
+        }
 
         // На длинной прямой бежим прыжками, как игроки.
         if (run && onGround && !m.jump && flat >= 5.0 && skill.sprintJump && hopLeg(serverTick)
@@ -841,6 +856,20 @@ public final class Navigator {
         World w = pos.getWorld();
         double dx = s.x + 0.5 - pos.getX(), dz = s.z + 0.5 - pos.getZ();
         if (dx * dx + dz * dz > 2.5 * 2.5) return;
+        // Стоим в проёме двери и выходим: створка поперёк выхода - переключаем ту, что в нашей клетке.
+        int bx = pos.getBlockX(), bz = pos.getBlockZ(), mx0 = s.x - bx, mz0 = s.z - bz;
+        if (mx0 != 0 || mz0 != 0) {
+            for (int dy = 0; dy <= 1; dy++) {
+                Block b = w.getBlockAt(bx, (int) Math.floor(pos.getY() + 0.01) + dy, bz);
+                if (!(b.getBlockData() instanceof org.bukkit.block.data.type.Door) || b.getType().name().startsWith("IRON_")
+                        || !Builder.inZone(b)) continue;
+                org.bukkit.block.data.type.Door d = (org.bukkit.block.data.type.Door) b.getBlockData();
+                if (doorLetsThrough(d, Math.abs(mx0) > Math.abs(mz0))) break;
+                if (d.isOpen()) { if (toggler != null) toggler.test(b); }
+                else if (opener != null) opener.test(b);
+                return;
+            }
+        }
         for (int dy = 0; dy <= 1; dy++) {
             Block b = w.getBlockAt(s.x, s.y + dy, s.z);
             BlockData data = b.getBlockData();
@@ -851,10 +880,45 @@ public final class Navigator {
             boolean hatch = type.endsWith("_TRAPDOOR") && (dy == 1 || s.move == PathStep.CLIMB || s.move == PathStep.DESCEND);
             if (!type.endsWith("_DOOR") && !type.endsWith("_FENCE_GATE") && !hatch) continue;
             Openable o = (Openable) data;
+            // Дверь: важно, как стоит створка. Вдоль движения она не мешает (даже закрытая, если
+            // дверь поставлена поперёк стены), поперёк - упираемся, хоть дверь и открыта. Тогда
+            // переключаем её кликом, как сделал бы игрок.
+            if (type.endsWith("_DOOR") && data instanceof org.bukkit.block.data.type.Door) {
+                int mx = s.x - pos.getBlockX(), mz = s.z - pos.getBlockZ();
+                if (mx == 0 && mz == 0) return; // уже в проёме
+                boolean alongX = Math.abs(mx) > Math.abs(mz);
+                if (doorLetsThrough((org.bukkit.block.data.type.Door) data, alongX)) return;
+                if (o.isOpen()) { if (toggler != null) toggler.test(b); }
+                else if (opener != null) opener.test(b);
+                return;
+            }
             if (o.isOpen()) continue;
             if (opener != null) opener.test(b);
             return;
         }
+    }
+
+    /** По пути впереди не меньше 5 блоков воды глубиной 2+ (есть где нырнуть и разогнаться). */
+    private boolean fastSwimAhead(Location pos) {
+        double run = 0;
+        double px = pos.getX(), pz = pos.getZ();
+        for (int i = idx; i < steps.size() && i < idx + 10; i++) {
+            PathStep c = steps.get(i);
+            if (Cell.kind(live.type(c.x, c.y, c.z)) != Cell.WATER || Cell.kind(live.type(c.x, c.y - 1, c.z)) != Cell.WATER) break;
+            run = Math.hypot(c.x + 0.5 - px, c.z + 0.5 - pz);
+        }
+        return run >= 5;
+    }
+
+    /**
+     * Пропускает ли дверь в её нынешнем положении движение вдоль оси X (alongX) или Z. Закрытая
+     * дверь с facing восток/запад - створка вдоль Z, открытая - вдоль X (и наоборот для север/юг).
+     */
+    static boolean doorLetsThrough(org.bukkit.block.data.type.Door d, boolean alongX) {
+        org.bukkit.block.BlockFace f = d.getFacing();
+        boolean facingEW = f == org.bukkit.block.BlockFace.EAST || f == org.bukkit.block.BlockFace.WEST;
+        boolean panelAlongZ = facingEW != d.isOpen();
+        return alongX != panelAlongZ;
     }
 
     String debug() {

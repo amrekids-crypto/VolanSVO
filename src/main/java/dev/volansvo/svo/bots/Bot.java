@@ -301,6 +301,7 @@ public final class Bot {
         this.builder.debugLog = msg -> note(name + " " + msg);
         this.nav = new Navigator(this.skill, builder::placeBlocked);
         this.nav.opener = b -> { Player bp = player(); return bp != null && clickOpen(bp, b, mgr.now()); };
+        this.nav.toggler = b -> { Player bp = player(); return bp != null && clickClose(bp, b, mgr.now()); };
         this.timing = new Timing(rnd, this.skill.tempo, this.skill.lapse);
         this.memory = mgr.memory().of(name);
         this.memory.matches++;
@@ -1206,7 +1207,26 @@ public final class Bot {
         }
 
         // 4б. Видим/слышим вражеский дрон, рядом динамит - убегаем, лучше под крышу.
-        if (droneThreat != null && now < droneThreatUntil) return Goal.DODGE;
+        // Дрон висит на месте и не нападает (застрявшая самонаводка, брошенный пилотом дрон): после
+        // 12 с уклонения перестаём на него оглядываться, иначе бот стоял в укрытии минутами.
+        if (droneThreat != null && now < droneThreatUntil) {
+            // Таймер привязан к самому дрону: переключения на лечение и обратно его не сбрасывают.
+            if (dodgeThreat0 == null || !dodgeThreat0.getWorld().equals(droneThreat.getWorld())
+                    || dodgeThreat0.distanceSquared(droneThreat) >= 6 * 6 || now - dodgeSeen > 20 * 6) {
+                dodgeSince = now;
+                dodgeThreat0 = droneThreat.clone();
+            }
+            dodgeSeen = now;
+            if (now - dodgeSince > 20 * 12 && now - lastHurt > 20 * 5) {
+                ignoreThreatAt = droneThreat.clone();
+                ignoreThreatUntil = now + 20 * 40;
+                note(name + " дрон висит у " + droneThreat.getBlockX() + "," + droneThreat.getBlockY() + "," + droneThreat.getBlockZ()
+                    + " и не нападает: занимаюсь своим");
+                droneThreat = null;
+                dodgePoint = null;
+            }
+            if (droneThreat != null) return Goal.DODGE;
+        }
 
         // 4в. Собрался поделиться с тиммейтом - это быстро, делаем при любом приказе рации
         // (teamwork сам не начинает обмен, когда враг рядом).
@@ -1247,6 +1267,11 @@ public final class Bot {
             if (g != null) { grabbing = true; return g; }
         }
 
+        // Уже убегаем от сильного врага: не бросаем бегство в тот же миг, как он скрылся за деревом
+        // (иначе бот дёргался LOOT <-> EVADE по нескольку раз в секунду и бежал обратно к врагу).
+        if (goal == Goal.EVADE && t != null && now - evadeStart < 20 * 4 && now - t.seenTick < 20 * 6 && tDist < 40
+                && !(t.attackedMe && now - lastHurt < 40 && tDist < 4)) return Goal.EVADE;
+
         // 6. Бой. Врага у самого края едущей зоны не догоняем: зона его и так накроет, а нам туда
         // же возвращаться (в упор или когда он бьёт нас - деремся).
         // Финал: к центру зоны. Деремся с тем, кто рядом или бьёт нас, за дальними не бегаем
@@ -1263,6 +1288,7 @@ public final class Bot {
             boolean forced = (hitRecently && tDist < 14) || (tDist < 6 && (armed || tDist < 2.5));
             boolean late = hooks.alivePlayers().size() <= 3 || p.getWorld().getWorldBorder().getSize() < 160 || finale();
             boolean mob = !(t.entity instanceof Player);
+            if (mob && mobFightHopeless(p, t, now)) return Goal.DODGE;
             if (mob) return (tDist < 20 || t.attackedMe) ? Goal.FIGHT : Goal.EVADE;
             // С пустыми руками в драку не лезем: сначала лут (как сделал бы человек после высадки).
             if (!armed && !forced && !late) {
@@ -1918,7 +1944,7 @@ public final class Bot {
                     nav.setGoal(stand != null ? stand : c, 1);
                     m = nav.tick(p, now);
                     if (loc.distanceSquared(c) < 9) lookAt = c;
-                    if (nav.getFailures() >= 3) { searched.add(key(chest)); chest = null; nav.clear(); }
+                    if (nav.getFailures() >= 3) { markChestAreaBad(chest, now); searched.add(key(chest)); chest = null; nav.clear(); }
                 }
                 break;
             }
@@ -1966,11 +1992,25 @@ public final class Bot {
                 break;
             }
             case CENTER: {
+                if (centerLook == null) centerLook = p.getEyeLocation();
                 Location c = mapCenter(p);
                 double cd = Math.hypot(c.getX() - loc.getX(), c.getZ() - loc.getZ());
                 // В самом центре топчемся рядом с ним и ищем драку.
                 if (cd < 4) {
-                    if (centerRoam == null || now > centerRoamUntil || nav.arrived(p, 1.5)) {
+                    // Дошли до точки: стоим и осматриваемся несколько секунд, а не носимся по пятачку.
+                    if (centerRoam != null && nav.arrived(p, 1.5) && centerIdleUntil < 0) centerIdleUntil = now + 60 + rnd.nextInt(60);
+                    if (now < centerIdleUntil) {
+                        if (now >= centerLookAt) {
+                            double la = rnd.nextDouble() * Math.PI * 2;
+                            centerLook = p.getEyeLocation().add(Math.cos(la) * 12, rnd.nextDouble() * 2 - 1, Math.sin(la) * 12);
+                            centerLookAt = now + 20 + rnd.nextInt(30);
+                        }
+                        motor.turn(p, yawTo(p, centerLook), pitchTo(p, centerLook), Math.min(skill.turnSpeed, 12f));
+                        motor.stop(p);
+                        return;
+                    }
+                    if (centerRoam == null || now > centerRoamUntil || centerIdleUntil >= 0) {
+                        centerIdleUntil = -1;
                         double a = rnd.nextDouble() * Math.PI * 2, r = 1 + rnd.nextDouble() * 2.5;
                         int x = (int) Math.floor(c.getX() + Math.cos(a) * r), z = (int) Math.floor(c.getZ() + Math.sin(a) * r);
                         centerRoam = new Location(p.getWorld(), x + 0.5, groundTop(p.getWorld(), x, z, loc.getBlockY()), z + 0.5);
@@ -2317,6 +2357,10 @@ public final class Bot {
         Location l = p.getLocation();
         World w = p.getWorld();
         int fy = (int) Math.floor(l.getY() + 0.01), x0 = l.getBlockX(), z0 = l.getBlockZ();
+        // Пешком (шаг вверх на блок, вниз до 3) уходим на 7+ блоков - это не яма. По одним прямым
+        // линиям коридор с колоннами (база с забором из решёток) выглядел ямой, и бот минутами
+        // пытался из него «выбраться».
+        if (walkableAway(w, x0, fy, z0, 7)) return null;
         int[] best = null;
         int bestR = 0;
         int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
@@ -2333,6 +2377,37 @@ public final class Bot {
             if (best == null || h < best[0] || h == best[0] && r < bestR) { best = new int[]{h, d[0], d[1]}; bestR = r; }
         }
         return best;
+    }
+
+    /** Можно ли дойти пешком от (x0,fy,z0) до клетки дальше r блоков (заливка, не больше 600 клеток). */
+    private static boolean walkableAway(World w, int x0, int fy, int z0, int r) {
+        java.util.ArrayDeque<int[]> q = new java.util.ArrayDeque<int[]>();
+        java.util.HashSet<Long> seen = new java.util.HashSet<Long>();
+        q.add(new int[]{x0, fy, z0});
+        seen.add(((long) x0 << 32) ^ (z0 & 0xffffffffL));
+        int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        while (!q.isEmpty() && seen.size() < 600) {
+            int[] c = q.poll();
+            if (Math.max(Math.abs(c[0] - x0), Math.abs(c[2] - z0)) >= r) return true;
+            for (int[] d : dirs) {
+                int nx = c[0] + d[0], nz = c[2] + d[1];
+                if (!w.isChunkLoaded(nx >> 4, nz >> 4)) return true; // не знаем - не считаем ямой
+                int ny = Integer.MIN_VALUE;
+                for (int dy = 1; dy >= -3; dy--) {
+                    int y = c[1] + dy;
+                    if (dy == 1 && !w.getBlockAt(c[0], c[1] + 2, c[2]).isPassable()) continue; // некуда подпрыгнуть
+                    Block feet = w.getBlockAt(nx, y, nz), head = w.getBlockAt(nx, y + 1, nz), floor = w.getBlockAt(nx, y - 1, nz);
+                    boolean free = (feet.isPassable() || woodenPassage(feet)) && (head.isPassable() || woodenPassage(head))
+                        && feet.getType() != Material.LAVA && head.getType() != Material.LAVA;
+                    if (!free) { if (dy <= 0) break; continue; }
+                    if (!floor.isPassable() || floor.isLiquid()) { ny = y; break; }
+                }
+                if (ny == Integer.MIN_VALUE) continue;
+                long k = ((long) nx << 32) ^ (nz & 0xffffffffL);
+                if (seen.add(k)) q.add(new int[]{nx, ny, nz});
+            }
+        }
+        return false;
     }
 
     /** Есть чем стрелять издалека: из ямы тогда отстреливаемся, а не лезем наверх. */
@@ -3154,6 +3229,8 @@ public final class Bot {
 
     private Location centerRoam;
     private int centerRoamUntil, finaleUnderSince = -1, centerTunnelUntil;
+    private int centerIdleUntil = -1, centerLookAt;
+    private Location centerLook;
 
     /** До конца игры меньше 3 минут. */
     private boolean finale() {
@@ -3169,10 +3246,32 @@ public final class Bot {
         return new Location(w, x + 0.5, groundTop(w, x, z, p.getLocation().getBlockY()), z + 0.5);
     }
 
-    /** Поверхность в столбце (x,z): верх самого высокого блока без листвы. */
+    /**
+     * Поверхность в столбце (x,z): верх самого высокого блока без листвы. Летающие постройки
+     * пропускаем (под ними 8+ блоков пустоты): над центром карты висит лобби с сундуками-шаблонами,
+     * и боты в финале лезли в небо к нему.
+     */
     private int groundTop(World w, int x, int z, int near) {
         if (!w.isChunkLoaded(x >> 4, z >> 4)) return near;
-        return w.getHighestBlockYAt(x, z, org.bukkit.HeightMap.MOTION_BLOCKING_NO_LEAVES) + 1;
+        int y = w.getHighestBlockYAt(x, z, org.bukkit.HeightMap.MOTION_BLOCKING_NO_LEAVES);
+        int min = w.getMinHeight() + 1;
+        for (int guard = 0; guard < 8 && y > min; guard++) {
+            // Барьеры (невидимые стены лобби над центром карты) - не земля: проходим их и пустоту под ними.
+            if (w.getBlockAt(x, y, z).getType() == Material.BARRIER) {
+                while (y > min && (w.getBlockAt(x, y, z).getType() == Material.BARRIER
+                        || w.getBlockAt(x, y, z).isPassable() && !w.getBlockAt(x, y, z).isLiquid())) y--;
+                continue;
+            }
+            int b = y, thick = 0;
+            while (thick < 6 && b > min && !w.getBlockAt(x, b, z).isPassable()) { b--; thick++; }
+            if (thick >= 6) break; // толстый слой - это земля
+            int air = 0, yy = b;
+            while (air < 8 && yy > min && w.getBlockAt(x, yy, z).isPassable() && !w.getBlockAt(x, yy, z).isLiquid()) { yy--; air++; }
+            if (air < 8) break; // обычная крыша над комнатой - её верх и есть поверхность
+            while (yy > min && w.getBlockAt(x, yy, z).isPassable() && !w.getBlockAt(x, yy, z).isLiquid()) yy--;
+            y = yy;
+        }
+        return y + 1;
     }
 
     /** Под землёй: неба не видно, а над головой камень или земля (не крыша дома). */
@@ -3324,6 +3423,40 @@ public final class Bot {
     }
 
     /** Открыть дверь/калитку/люк напрямую (клик отменён). true - открыта. */
+    private final java.util.Map<Long, Integer> closedAt = new java.util.HashMap<Long, Integer>();
+
+    /** Закрыть открытую дверь (её створка поперёк прохода). Клик отменили - закрываем сами. */
+    boolean clickClose(Player p, Block b, int now) {
+        if (!(b.getBlockData() instanceof org.bukkit.block.data.Openable)
+                || !((org.bukkit.block.data.Openable) b.getBlockData()).isOpen()) return false;
+        if (b.getType().name().startsWith("IRON_") || !Builder.inZone(b)) return false;
+        long k = dev.volansvo.svo.bots.nav.Pos.pack(b.getX(), b.getY(), b.getZ());
+        Integer last = closedAt.get(k);
+        if (last != null && now - last < 20) return false; // только что щёлкали - ждём
+        Location eye = p.getEyeLocation();
+        double hx = b.getX() + 0.5, hy = b.getY() + 0.5, hz = b.getZ() + 0.5;
+        double cx = hx - eye.getX(), cy = hy - eye.getY(), cz = hz - eye.getZ();
+        if (cx * cx + cy * cy + cz * cz > 4.4 * 4.4 || now < busyUntil) return false;
+        ItemStack held = p.getInventory().getItemInMainHand();
+        if (held != null && !held.getType().isAir() && held.hasItemMeta() && Items.isCustom(held)) {
+            int slot = freeHandSlot(p);
+            if (slot < 0 || !hold(p, slot, now)) return false;
+        }
+        if (p.isSneaking()) BotNms.sneak(p, false);
+        if (!motor.aim(p, Motor.yawTo(cx, cz), Motor.pitchTo(cx, cy, cz), 8f)) return false;
+        int face = Math.abs(cx) >= Math.abs(cz) ? (cx > 0 ? 4 : 5) : (cz > 0 ? 2 : 3);
+        BotNms.useItemOn(p, b.getX(), b.getY(), b.getZ(), face);
+        p.swingMainHand();
+        closedAt.put(k, now);
+        org.bukkit.block.data.BlockData d = b.getBlockData();
+        if (d instanceof org.bukkit.block.data.Openable && ((org.bukkit.block.data.Openable) d).isOpen()) {
+            ((org.bukkit.block.data.Openable) d).setOpen(false); // клик отменил другой плагин
+            b.setBlockData(d, true);
+            b.getWorld().playSound(b.getLocation(), org.bukkit.Sound.BLOCK_WOODEN_DOOR_CLOSE, 1f, 1f);
+        }
+        return true;
+    }
+
     private static boolean forceOpen(Block b) {
         org.bukkit.block.data.BlockData d = b.getBlockData();
         if (!(d instanceof org.bukkit.block.data.Openable)) return false;
@@ -4127,6 +4260,20 @@ public final class Bot {
 
         Weapon w = chooseWeapon(p, d, now);
         int slot = weaponSlot(p, w);
+        // Ствол есть, но вода не даёт стрелять, а меча нет: кулаками издалека не лезем. Сами в воде -
+        // выплываем на берег; на суше, а враг в воде - ждём с прицелом, пока он выйдет.
+        if (w == Weapon.MELEE && slot < 0 && d > 3.5 && visible && bestWeaponFactor(p) > 0.6 && wetShot(p, e, now)) {
+            Location aimAt = aimPoint(p, seen, e.getHeight(), t, Weapon.GUN);
+            motor.track(p, yawTo(p, aimAt), pitchTo(p, aimAt), skill.turnSpeed);
+            Location dry = BotNms.inWater(p) ? nearestDry(p, 14) : null;
+            if (dry != null) {
+                nav.setGoal(dry, 0);
+                Navigator.Move mv = nav.tick(p, now);
+                if (mv.active) motor.drive(p, mv.dx, mv.dz, 1.0, 0f, mv.jump, true);
+                else driveSafe(p, dry.getX() - loc.getX(), dry.getZ() - loc.getZ(), 1.0, 0f, true, false);
+            } else motor.stop(p);
+            return;
+        }
         // Драться нечем - кулаками, а не луком без стрел/пустым стволом в руке.
         if (w == Weapon.MELEE && slot < 0) slot = freeHandSlot(p);
         boolean ready = slot < 0 || hold(p, slot, now);
@@ -4542,6 +4689,31 @@ public final class Bot {
             if (w.getBlockAt(x, y, z).isLiquid()) return wetCached = true;
         }
         return false;
+    }
+
+    /** Ближайшее место на суше (пол твёрдый, ноги и голова не в воде) в радиусе r, или null. */
+    private Location nearestDry(Player p, int r) {
+        Location l = p.getLocation();
+        World w = p.getWorld();
+        int bx = l.getBlockX(), by = (int) Math.floor(l.getY()), bz = l.getBlockZ();
+        Location best = null;
+        double bd = Double.MAX_VALUE;
+        for (int dx = -r; dx <= r; dx++) {
+            for (int dz = -r; dz <= r; dz++) {
+                double fd = dx * dx + dz * dz;
+                if (fd >= bd || fd > r * r) continue;
+                int x = bx + dx, z = bz + dz;
+                if (!w.isChunkLoaded(x >> 4, z >> 4)) continue;
+                for (int y = by + 2; y >= by - 2; y--) {
+                    Block floor = w.getBlockAt(x, y - 1, z), feet = w.getBlockAt(x, y, z), head = w.getBlockAt(x, y + 1, z);
+                    if (floor.isPassable() || floor.isLiquid() || !feet.isPassable() || feet.isLiquid() || !head.isPassable() || head.isLiquid()) continue;
+                    bd = fd;
+                    best = new Location(w, x + 0.5, y, z + 0.5);
+                    break;
+                }
+            }
+        }
+        return best;
     }
 
     private int meleeMoodAt;
@@ -5238,6 +5410,7 @@ public final class Bot {
         int tick = mgr.now();
         for (int[] c : all) {
             if (searched.contains(key(c))) continue;
+            if (inBadChestArea(c, tick)) continue;
             if (bd != null && bd.taken(Blacklist.place("chest", c[0], c[1], c[2]), id, tick)) continue; // его уже лутает свой
             double dx = c[0] + 0.5 - me.getX(), dy = c[1] - me.getY(), dz = c[2] + 0.5 - me.getZ();
             double d2 = dx * dx + dz * dz;
@@ -5255,6 +5428,23 @@ public final class Bot {
             if (score < bestScore) { bestScore = score; best = c; }
         }
         return best;
+    }
+
+    /** Участки, где к сундуку не нашёлся путь (за забором базы): {x, z, до тика}. */
+    private final java.util.List<int[]> badChestAreas = new java.util.ArrayList<int[]>();
+
+    /** К этому сундуку не дойти: соседние (14 блоков) тоже не трогаем полторы минуты. */
+    private void markChestAreaBad(int[] c, int now) {
+        if (c == null) return;
+        badChestAreas.removeIf(a -> a[2] <= now);
+        badChestAreas.add(new int[]{c[0], c[2], now + 20 * 90});
+    }
+
+    private boolean inBadChestArea(int[] c, int now) {
+        for (int[] a : badChestAreas) {
+            if (a[2] > now && (a[0] - c[0]) * (a[0] - c[0]) + (a[1] - c[2]) * (a[1] - c[2]) < 14 * 14) return true;
+        }
+        return false;
     }
 
     private boolean containerHasLoot(Location l) {
@@ -5825,10 +6015,40 @@ public final class Bot {
         droneThreatUntil = now + 60;
     }
 
+    private UUID mobFightId;
+    private int mobFightSince;
+    private double mobHp0;
+
+    /**
+     * Бой с мобом (бандит, ЛНРовец) не идёт: за 15 с мы его почти не ранили, а нас бьют (застряли,
+     * моб за решёткой или в постройке). Бросаем его на полторы минуты и уходим, как от дрона.
+     */
+    private boolean mobFightHopeless(Player p, Contact t, int now) {
+        if (!(t.entity instanceof LivingEntity)) return false;
+        LivingEntity le = t.entity;
+        if (mobFightId == null || !mobFightId.equals(le.getUniqueId()) || now - mobFightSince > 20 * 40) {
+            mobFightId = le.getUniqueId();
+            mobFightSince = now;
+            mobHp0 = le.getHealth();
+            return false;
+        }
+        if (now - mobFightSince < 20 * 15) return false;
+        boolean hopeless = mobHp0 - le.getHealth() < 2 && now - lastHurt < 20 * 6;
+        mobFightSince = now;
+        mobHp0 = le.getHealth();
+        if (!hopeless) return false;
+        ignoreUntil.put(le.getUniqueId(), now + 20 * 90);
+        target = null;
+        droneThreat = le.getLocation().clone();
+        droneThreatUntil = now + 20 * 4;
+        note(name + " бой с " + le.getName() + " не идёт (не раню, а меня бьют) - ухожу");
+        return true;
+    }
+
     /** Цель недостижима: запоминаем и выбираем другую. */
     private void abandonGoal(int now) {
         if (pickup != null) { badPickups.add(pickup.getUniqueId()); pickup = null; }
-        if (chest != null && goal == Goal.LOOT) { searched.add(key(chest)); chest = null; }
+        if (chest != null && goal == Goal.LOOT) { markChestAreaBad(chest, now); searched.add(key(chest)); chest = null; }
         if (target != null && (goal == Goal.CHASE || goal == Goal.HUNT)) {
             ignoreUntil.put(target.entity.getUniqueId(), now + 20 * 60);
             target = null;
@@ -6520,8 +6740,7 @@ public final class Bot {
     }
 
     private int surfaceY(World w, int x, int z, int near) {
-        if (!w.isChunkLoaded(x >> 4, z >> 4)) return near;
-        return w.getHighestBlockYAt(x, z) + 1;
+        return groundTop(w, x, z, near);
     }
 
     /**
@@ -6732,7 +6951,12 @@ public final class Bot {
         }
     }
 
+    private int dodgeSince, dodgeSeen, ignoreThreatUntil;
+    private Location dodgeThreat0, ignoreThreatAt;
+
     private void markDrone(Location l, int now) {
+        if (ignoreThreatAt != null && now < ignoreThreatUntil && ignoreThreatAt.getWorld().equals(l.getWorld())
+                && ignoreThreatAt.distanceSquared(l) < 8 * 8) return; // этот дрон висит и не нападает
         droneThreat = l.clone();
         droneThreatUntil = now + 50;
     }
@@ -8343,6 +8567,7 @@ public final class Bot {
     }
 
     private int nextRules, idleSince, outsideSince = -1, lavaSince = -1, waterSince = -1, unarmedSince = -1;
+    private Location waterFrom;
     private Location idlePos;
 
     /**
@@ -8380,13 +8605,21 @@ public final class Bot {
             if (lavaSince < 0) lavaSince = now;
             else if (now - lavaSince > 40) { lavaSince = -1; rule(now, "в лаве"); nav.clear(); if (calm(goal)) abandonGoal(now); }
         } else lavaSince = -1;
+        // Подолгу в воде: сбой, только если не плывём к цели (переплыть озеро за 25 с - нормально,
+        // а сброс цели посреди озера разворачивал бота обратно).
         if (BotNms.inWater(p) && goal != Goal.DROP) {
-            if (waterSince < 0) waterSince = now;
-            else if (now - waterSince > 20 * 25) { waterSince = now; rule(now, "в воде 25с (" + goal + ")"); nav.clear(); if (calm(goal)) abandonGoal(now); }
+            if (waterSince < 0 || waterFrom == null || !waterFrom.getWorld().equals(l.getWorld())) { waterSince = now; waterFrom = l.clone(); }
+            else if (now - waterSince > 20 * 25) {
+                double moved = Math.hypot(l.getX() - waterFrom.getX(), l.getZ() - waterFrom.getZ());
+                if (moved < 15) { rule(now, "в воде 25с (" + goal + ")"); nav.clear(); if (calm(goal)) abandonGoal(now); }
+                waterSince = now;
+                waterFrom = l.clone();
+            }
         } else waterSince = -1;
         // В бою, оружие есть, а в руке не оно.
         boolean unarmed = false;
-        if (goal == Goal.FIGHT && target != null && target.visible && now >= busyUntil && bestWeaponFactor(p) > 0.6) {
+        if (goal == Goal.FIGHT && target != null && target.visible && now >= busyUntil && bestWeaponFactor(p) > 0.6
+                && !wetShot(p, target.entity, now)) { // из воды и в воду не стреляем нарочно
             Items.Kind k = Items.kind(p.getInventory().getItemInMainHand(), hooks);
             unarmed = k == Items.Kind.NONE || k == Items.Kind.FOOD || k == Items.Kind.HEAL || k == Items.Kind.ARMOR;
         }
@@ -8465,6 +8698,7 @@ public final class Bot {
             + (leap != null ? (leap.hook ? " крюк" : " ранец") + (leapPhase == 0 ? "-цель" : "-полёт") : "")
             + (now < typingUntil ? " печатает" : "") + (now < craftUntil ? " крафт" : "") + (now < ladderUntil ? " лестницы" : "")
             + (now < glanceUntil ? " карта" : "") + (gadgetSpot != null ? " ставит-" + gadgetType : "")
+            + (goal == Goal.PLAN && planHoldSince >= 0 ? " держит-позицию" : "")
             + (now < gatherUntil ? " добыча" + Builder.blockCount(p) + "/" + gatherNeed + (gatherBlock == null ? "" : "@" + gatherBlock.getX() + "," + gatherBlock.getY() + "," + gatherBlock.getZ() + ":" + gatherBlock.getType()) : "");
         return name + " [" + persona.describe() + "] goal=" + goal + " target=" + t + " hp=" + (p == null ? 0 : (int) p.getHealth())
             + " path=" + nav.hasPath() + " reach=" + nav.reaches() + " fails=" + nav.getFailures() + nav.debug() + modes + rides.state()

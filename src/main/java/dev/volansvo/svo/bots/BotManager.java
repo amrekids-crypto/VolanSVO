@@ -452,6 +452,12 @@ public final class BotManager implements Listener {
         File f = new File(dir, b.name.replaceAll("[^A-Za-z0-9_-]", "_") + "-" + stamp + ".txt");
         List<String> lines = new ArrayList<String>();
         lines.add("причина: " + reason + " (тик " + tick + ", " + tick / 20 + "с)");
+        Player bp = b.player();
+        if (bp != null) {
+            Location l = bp.getLocation();
+            lines.add(String.format(java.util.Locale.ROOT, "где: %s %.1f %.1f %.1f (блок %s, под ногами %s)", l.getWorld().getName(),
+                l.getX(), l.getY(), l.getZ(), l.getBlock().getType(), l.clone().add(0, -0.2, 0).getBlock().getType()));
+        }
         lines.addAll(b.dump());
         try {
             java.nio.file.Files.write(f.toPath(), lines, java.nio.charset.StandardCharsets.UTF_8);

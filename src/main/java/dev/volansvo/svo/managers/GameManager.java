@@ -128,6 +128,8 @@ public class GameManager {
     private boolean timeRanOut = false;
     /** Время вышло, а живых больше одного (одной команды): зона сжимается в точку, 3 минуты добить друг друга. */
     private boolean overtime = false;
+    /** Игра из одних ботов (/asvobot arena): людей нет, админ смотрит. Победитель - последний живой. */
+    private boolean botArena = false;
     private static final int OVERTIME_TICKS = 20 * 60 * 3;
 
     /** Для вотчдога: значение currentTick при прошлой проверке и сколько проверок оно не менялось. */
@@ -917,6 +919,34 @@ public class GameManager {
         // запустится фаза формирования команд (см. checkVoteComplete).
         requestStart(initiator, lives, timeMins, withZir, withGlow, withFastZone, withAirdrops, withTeamGlow, withChaos, teamSizeArg, manual, bots);
     }
+
+    /**
+     * Игра из одних ботов на выбранной карте: посмотреть, как они играют (и гонять их на
+     * тестовом сервере). Люди не участвуют; правило «людей нет - боты доигрывают 30 секунд»
+     * не действует, игра идёт до последнего живого. В статистику не идёт.
+     * Возвращает текст ошибки или null, если старт пошёл.
+     */
+    public String startBotArena(String mapId, int bots, int teamSize, int lives, int mins, boolean chaos) {
+        if (state == GameState.ACTIVE || state == GameState.STARTING || state == GameState.ENDING
+                || state == GameState.TEAM_FORMATION || activeVote != null) return "Сейчас идёт игра или голосование.";
+        dev.volansvo.svo.maps.MapData m = plugin.getMapManager().get(mapId.toLowerCase());
+        if (m == null) return "Нет карты " + mapId + ".";
+        if (!m.isReady()) return "Карта " + m.getDisplayName() + " не настроена.";
+        teamSize = Math.max(1, Math.min(3, teamSize));
+        int min = teamSize == 1 ? 2 : teamSize + 1;
+        bots = Math.min(dev.volansvo.svo.bots.BotManager.MAX_BOTS, bots);
+        if (bots < min) return "Нужно минимум " + min + " бота для режима " + teamModeName(teamSize) + ".";
+        plugin.getMapManager().setActiveMap(m.getId());
+        VotingSession s = new VotingSession(Math.max(1, Math.min(3, lives)), mins == 30 ? 30 : 15,
+            true, false, false, true, false, chaos, teamSize, false);
+        s.bots = bots;
+        predeterminedTeams = null;
+        botArena = true;
+        startGame(s);
+        return null;
+    }
+
+    public boolean isBotArena() { return botArena; }
 
     // ----- Manual team formation (Дуо/Трио с выбором тиммейтов) -----
 
@@ -2124,8 +2154,9 @@ public class GameManager {
 
     private void startGame(final VotingSession s) {
         purgeQueue();
-        if (queue.isEmpty() || queue.size() + s.bots < 2) {
+        if ((queue.isEmpty() && !botArena) || queue.size() + s.bots < 2) {
             broadcastGame(ChatColor.RED + "Меньше 2 игроков - игра отменена.");
+            botArena = false;
             return;
         }
 
@@ -2196,12 +2227,12 @@ public class GameManager {
     private void finishStartGame(VotingSession s) {
         purgeQueue();
         int humans = queue.size();
-        if (humans < 1 || humans + s.bots < 2) {
+        if ((humans < 1 && !botArena) || humans + s.bots < 2) {
             abortStart(plugin.getWorldManager().getGameWorld(), "Меньше 2 участников - игра отменена.");
             return;
         }
         // Один человек против ботов - игра в статистику не идёт (винрейт не меняется).
-        statsCounted = humans >= 2;
+        statsCounted = humans >= 2 && !botArena;
         noHumansSinceTick = -1;
 
         // Боты входят на сервер и становятся в очередь как обычные игроки.
@@ -2270,6 +2301,7 @@ public class GameManager {
      * склонированный мир, тег svoplayer, скрытые ники и состояние STARTING/IDLE при живой очереди.
      */
     private void abortStart(World clonedWorld, String reason) {
+        botArena = false;
         plugin.getBotManager().removeAll();
         Set<UUID> back = new LinkedHashSet<UUID>(queue);
         for (UUID uid : players.keySet()) if (!isBot(uid)) back.add(uid);
@@ -2888,7 +2920,7 @@ public class GameManager {
 
         // Все люди выбыли, дерутся одни боты: даём досмотреть 30 секунд, потом заканчиваем,
         // победитель - живой бот с наибольшим числом убийств.
-        if (plugin.getBotManager().count() > 0) {
+        if (plugin.getBotManager().count() > 0 && !botArena) {
             boolean humanAlive = false;
             SvoPlayer bestBot = null;
             for (SvoPlayer sp : players.values()) {
@@ -3216,6 +3248,14 @@ public class GameManager {
     public void endGameNow(UUID winnerUUID) {
         if (state == GameState.ENDING || state == GameState.IDLE) return;
         state = GameState.ENDING;
+        // Кто завершил игру: по журналу можно понять, почему она кончилась (таймер, победа, все вышли...).
+        StringBuilder why = new StringBuilder();
+        StackTraceElement[] st = Thread.currentThread().getStackTrace();
+        for (int i = 2; i < Math.min(st.length, 6); i++) why.append(i > 2 ? " <- " : "").append(st[i].getMethodName()).append(':').append(st[i].getLineNumber());
+        int aliveNow = 0;
+        for (SvoPlayer sp : players.values()) if (sp.isAlive()) aliveNow++;
+        plugin.getLogger().info("[СВО] Конец игры: победитель=" + (winnerUUID == null ? "-" : Bukkit.getOfflinePlayer(winnerUUID).getName())
+            + ", живых " + aliveNow + ", осталось " + currentTick / 20 + "с, путь " + why);
 
         // Захватываем игровой мир ДО очистки активной карты (иначе getGameWorld станет дефолтным).
         final World endedGameWorld = plugin.getWorldManager().getGameWorld();
@@ -3361,6 +3401,8 @@ public class GameManager {
                 }
 
                 if (!anyOnline) {
+                    // Арена ботов: людей нет с самого начала, игра идёт до последнего бота.
+                    if (botArena && (state == GameState.ACTIVE || state == GameState.STARTING)) return;
                     if (state == GameState.ACTIVE && plugin.getBotManager().count() > 0) {
                         // Людей не осталось, одни боты: заканчиваем игру обычным путём
                         // (боты уходят, мир удаляется, всё сбрасывается).
@@ -3384,6 +3426,7 @@ public class GameManager {
         if (tickTask != null) { tickTask.cancel(); tickTask = null; }
         timeRanOut = false;
         overtime = false;
+        botArena = false;
         glowTimer = 4800;
         airdropTimer = 0;
         respawnGrace.clear();
@@ -3669,6 +3712,7 @@ public class GameManager {
         activeVote = null;
         timeRanOut = false;
         overtime = false;
+        botArena = false;
         dimensionMismatchTicks.clear();
         lastKiller.clear();
         lastDamager.clear();

@@ -96,7 +96,10 @@ final class Builder {
      * слишком далеко (тогда вызывающий сначала подходит).
      */
     boolean mine(Player p, Block b, int now) {
-        if (b == null || !canDig(p, b, handLimit) || isDenied(b)) { stopMining(p, "нельзя"); return false; }
+        // Начатый блок доламываем, даже если лимит ломания рукой успел снизиться (кончился режим
+        // «прокапываюсь наружу»): раньше бросали камень на 87% и начинали заново.
+        boolean started = mining != null && mining.equals(b) && progress > 0.05f;
+        if (b == null || !(started ? breakable(b) : canDig(p, b, handLimit)) || isDenied(b)) { stopMining(p, "нельзя"); return false; }
         Location c = b.getLocation().add(0.5, 0.5, 0.5);
         if (p.getEyeLocation().distance(c) > 4.4) { stopMining(p, "далеко"); return false; }
         if (mining == null || !mining.equals(b)) {

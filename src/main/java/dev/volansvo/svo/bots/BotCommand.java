@@ -7,7 +7,7 @@ import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 
-/** /asvobot list | why <ник> | dump <ник> | show <ник>|off | perf | removeall | reload - служебная команда для админа. */
+/** /asvobot list | why <ник> | dump <ник> | show <ник>|off | perf | arena ... | removeall | reload - служебная команда для админа. */
 public final class BotCommand implements CommandExecutor {
 
     private final VolanSVO plugin;
@@ -56,6 +56,25 @@ public final class BotCommand implements CommandExecutor {
                 }
                 if (!bm.watch(me, args[1])) { sender.sendMessage(ChatColor.RED + "Нет такого бота."); return true; }
                 sender.sendMessage(ChatColor.GREEN + "Искры - путь, белый столб - цель, огонь - где ищет врага, зелёное - позиция в бою.");
+                return true;
+            }
+            case "arena": {
+                // /asvobot arena <карта> <ботов> [solo|duo|trio] [жизни] [15|30] [chaos]
+                if (args.length < 3) {
+                    sender.sendMessage(ChatColor.RED + "/asvobot arena <карта> <ботов> [solo|duo|trio] [жизни] [15|30] [chaos]");
+                    return true;
+                }
+                int n;
+                try { n = Integer.parseInt(args[2]); } catch (NumberFormatException e) { sender.sendMessage(ChatColor.RED + "Число ботов?"); return true; }
+                String mode = args.length > 3 ? args[3].toLowerCase() : "solo";
+                int team = mode.startsWith("trio") || mode.equals("3") ? 3 : mode.startsWith("duo") || mode.equals("2") ? 2 : 1;
+                int lives = 1, mins = 15;
+                try { if (args.length > 4) lives = Integer.parseInt(args[4]); if (args.length > 5) mins = Integer.parseInt(args[5]); }
+                catch (NumberFormatException e) { sender.sendMessage(ChatColor.RED + "Жизни и минуты - числа."); return true; }
+                boolean chaos = args.length > 6 && args[6].equalsIgnoreCase("chaos");
+                String err = plugin.getGameManager().startBotArena(args[1], n, team, lives, mins, chaos);
+                sender.sendMessage(err == null ? ChatColor.GREEN + "Арена ботов запускается: " + args[1] + ", ботов " + n
+                    + ". Смотреть: /svowatch после старта." : ChatColor.RED + err);
                 return true;
             }
             case "reload":
