@@ -158,8 +158,8 @@ public final class TeamGlow implements Listener {
                 packetCtor = ClientboundSetPlayerTeamPacket.class.getDeclaredConstructor(String.class, int.class, Optional.class, Collection.class);
                 packetCtor.setAccessible(true);
             }
-            int method = pk.getTeamAction() == null ? 2 : pk.getTeamAction() == ClientboundSetPlayerTeamPacket.Action.ADD ? 0 : 2;
-            if (pk.getPlayerAction() == null && pk.getTeamAction() == null) return pk;
+            // ADD (0) несёт и параметры, и игроков; CHANGE (2) только параметры, у него оба getAction пустые
+            int method = pk.getTeamAction() == ClientboundSetPlayerTeamPacket.Action.ADD ? 0 : 2;
             return packetCtor.newInstance(pk.getName(), method, Optional.of(new ClientboundSetPlayerTeamPacket.Parameters(t)), pk.getPlayers());
         } catch (Throwable e) {
             return pk;
