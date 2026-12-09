@@ -4452,7 +4452,7 @@ public final class Bot {
         // Драться нечем - кулаками, а не луком без стрел/пустым стволом в руке.
         if (w == Weapon.MELEE && slot < 0) slot = freeHandSlot(p);
         // Маркер при себе: первым ударом по новому врагу метим его (потом 5 минут видно, где он).
-        int mk = w == Weapon.MELEE ? markerSlot(p, e, d) : -1;
+        int mk = w == Weapon.MELEE ? markerSlot(p, e, d, now) : -1;
         if (mk >= 0) slot = mk;
         boolean ready = slot < 0 || hold(p, slot, now);
         // Только что сменил предмет в руке: первое действие им - не в тот же миг.
@@ -4578,9 +4578,10 @@ public final class Bot {
             boolean critWindow = !critJumped || falling;
             boolean handOk = ready && (slot >= 0 || punchable(p.getInventory().getItemInMainHand()));
             if (handOk && d <= 3.05 && p.getAttackCooldown() >= 0.92f && critWindow && aimedAt(p, e, 18f)) {
+                boolean marking = "marker".equals(WarKit.id(p.getInventory().getItemInMainHand())); // маркер тратится на ударе
                 BotNms.attack(p, e);
                 tauntOnAttack(p, e);
-                if ("marker".equals(WarKit.id(p.getInventory().getItemInMainHand()))) onMarkerHit(e, now);
+                if (marking) onMarkerHit(e, now);
                 critJumped = false;
                 wtapUntil = now + 2;
                 if (learnKey == null) maybeStartLearning(p, e, now, p.getInventory().getItemInMainHand());
@@ -5748,10 +5749,23 @@ public final class Bot {
     }
 
     /** Ударить врага маркером (раз на врага): потом 5 минут видно, где он. Слот маркера или -1. */
-    private int markerSlot(Player p, LivingEntity e, double d) {
-        if (!(e instanceof Player) || d > 3.2 || markedOnce.contains(e.getUniqueId()) || p.getHealth() < 9) return -1;
+    private int markerSlot(Player p, LivingEntity e, double d, int now) {
+        if (!(e instanceof Player) || markedOnce.contains(e.getUniqueId())) return -1;
+        // Решаем один раз на врага и держим маркер в руке до удара, а не перекладываем туда-сюда
+        // на каждом шаге дистанции (так бот терял удары и проигрывал размен).
+        if (!e.getUniqueId().equals(markerFor)) {
+            if (d > 6) return -1;
+            markerFor = e.getUniqueId();
+            markerUntil = now + 20 * 4;
+            markerYes = p.getHealth() >= 12 && rnd.nextDouble() < 0.6;
+        }
+        if (!markerYes || now >= markerUntil) return -1;
         return WarKit.slot(p, "marker");
     }
+
+    private UUID markerFor;
+    private int markerUntil;
+    private boolean markerYes;
 
     private void onMarkerHit(LivingEntity e, int now) {
         markedOnce.add(e.getUniqueId());
@@ -7936,6 +7950,8 @@ public final class Bot {
         PlayerInventory inv = p.getInventory();
         if (slot < 0) return false;
         if (now < busyUntil) return inv.getHeldItemSlot() == slot;
+        // Камуфляж и ремкомплект MilitaryCraft срываются сменой предмета в руке: пока они идут, руку не трогаем.
+        if (gearUse != null && gearStage >= 2 && ("camo_cloak".equals(gearUse) || "repair_kit".equals(gearUse))) return inv.getHeldItemSlot() == slot;
         if (slot >= 9) {
             if (now < swapReadyAt) return false;
             int hs = cheapestHotbarSlot(p);
