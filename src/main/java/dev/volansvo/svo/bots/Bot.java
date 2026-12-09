@@ -1126,6 +1126,22 @@ public final class Bot {
         }
 
         // Мобы, которые охотятся на бота (бандиты, яныки, банды Хаоса).
+        for (BlastZones.Zone z : BlastZones.active()) {
+            if (!z.at.getWorld().equals(w)) continue;
+            double bd = Math.hypot(z.at.getX() - p.getLocation().getX(), z.at.getZ() - p.getLocation().getZ());
+            if (bd > z.radius + 5) continue;
+            int left = (int) Math.max(0, (z.until - System.currentTimeMillis()) / 50);
+            if (blastZone != z) {
+                blastZone = z;
+                dodgePoint = null;
+                blastTurn = 0; blastBest = bd; blastProgressAt = now; blastStep = null;
+                air.abortWalk(now, "взрыв рядом, бросаю технику");
+                note(name + " взрыв через " + left / 20 + " с в " + (int) bd + " бл. (радиус " + (int) z.radius + "), бегу");
+            }
+            droneThreat = z.at.clone();
+            droneThreatUntil = Math.max(droneThreatUntil, now + left + 20);
+            dodgeSince = now; // от взрыва не «привыкаем»
+        }
         for (Location bl : hooks.pendingBlasts()) {
             if (bl.getWorld().equals(w) && bl.distanceSquared(p.getLocation()) < 7 * 7) markDanger(bl, 60, now);
         }
@@ -1893,7 +1909,30 @@ public final class Bot {
                 // Под огнём и почти без здоровья - уходим порталом.
                 if (target != null && target.visible && p.getHealth() < 8 && target.last.distance(loc) < 30
                         && startRift(p, now, "под огнём " + target.entity.getName())) return;
-                if (dodgeFrom == null || !dodgeFrom.equals(droneThreat) || dodgePoint == null) {
+                BlastZones.Zone bz = blastZone != null && blastZone.until > System.currentTimeMillis() - 500
+                    && blastZone.at.getWorld().equals(loc.getWorld()) ? blastZone : null;
+                if (bz == null) blastZone = null;
+                if (bz != null) {
+                    // Большой взрыв: бежим за его радиус (считая от центра, не от себя), крыша не спасёт.
+                    double cd = Math.hypot(loc.getX() - bz.at.getX(), loc.getZ() - bz.at.getZ());
+                    if (cd > blastBest + 0.5) { blastBest = cd; blastProgressAt = now; }
+                    if (blastStep == null || !blastStep.getWorld().equals(loc.getWorld()) || blastStep.distanceSquared(loc) > 1.5 * 1.5) {
+                        blastStep = loc.clone(); blastStepAt = now;
+                    }
+                    if (now - blastStepAt > 20 || now - blastProgressAt > 40) {
+                        blastStep = loc.clone(); blastStepAt = now;
+                        // Упёрся (стена, обрыв, вода): пробуем другое направление от центра.
+                        blastTurn++;
+                        blastBest = cd; blastProgressAt = now;
+                        dodgePoint = null;
+                        note(name + " от взрыва не пройти, меняю направление (" + blastTurn + ")");
+                    }
+                    if (dodgePoint == null || Math.hypot(dodgePoint.getX() - bz.at.getX(), dodgePoint.getZ() - bz.at.getZ()) < bz.radius + 2) {
+                        dodgeFrom = droneThreat;
+                        dodgePoint = blastEscape(p, bz);
+                    }
+                    if (cd > bz.radius + 5) { motor.stop(p); return; }
+                } else if (dodgeFrom == null || !dodgeFrom.equals(droneThreat) || dodgePoint == null) {
                     dodgeFrom = droneThreat;
                     dodgePoint = escapePoint(p, droneThreat, true);
                 }
@@ -8430,6 +8469,35 @@ public final class Bot {
         Location t = l.clone().add(dir.normalize().multiply(step));
         t.setY(nearY(p.getWorld(), t.getBlockX(), t.getBlockZ(), l.getBlockY()));
         return t;
+    }
+
+    private BlastZones.Zone blastZone;
+    private int blastTurn;
+    private double blastBest;
+    private long blastProgressAt;
+    private Location blastStep;
+    private long blastStepAt;
+
+    /** Точка за радиусом взрыва: от центра через себя, лучше куда можно дойти и внутри зоны. */
+    private Location blastEscape(Player p, BlastZones.Zone z) {
+        Location l = p.getLocation();
+        Vector away = l.toVector().subtract(z.at.toVector()).setY(0);
+        if (away.lengthSquared() < 0.01) away = new Vector(rnd.nextDouble() - 0.5, 0, rnd.nextDouble() - 0.5);
+        away.normalize();
+        // После каждой неудачи смещаемся вбок: +1.1, -1.1, +2.2, -2.2 рад...
+        if (blastTurn > 0) away.rotateAroundY((blastTurn % 2 == 1 ? 1 : -1) * ((blastTurn + 1) / 2) * 1.1);
+        Location best = null;
+        double bs = 1e9;
+        for (int i = 0; i < 9; i++) {
+            double ang = (i == 0 ? 0 : (i % 2 == 0 ? 1 : -1) * ((i + 1) / 2) * 0.35);
+            Vector d = away.clone().rotateAroundY(ang).multiply(z.radius + 8);
+            Location t = z.at.clone().add(d);
+            if (!insideBorder(p.getWorld(), t.getX(), t.getZ(), 6)) continue;
+            t.setY(nearY(p.getWorld(), t.getBlockX(), t.getBlockZ(), l.getBlockY()));
+            double cost = t.distance(l) + Math.abs(t.getY() - l.getY()) * 3;
+            if (cost < bs) { bs = cost; best = t; }
+        }
+        return best != null ? best : escapePoint(p, z.at, false);
     }
 
     private Location escapePoint(Player p, Location from) {

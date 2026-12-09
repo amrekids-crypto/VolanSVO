@@ -91,6 +91,7 @@ public final class BombDroneGuard extends BukkitRunnable implements Listener {
             boolean fpv = spectator && !bomb && tags.contains("fpvfly");
             Flight f = flights.get(p.getUniqueId());
             if (!bomb && !fpv) {
+                if (tags.contains("drone_shotdown")) p.removeScoreboardTag("drone_shotdown");
                 if (f != null) {
                     flights.remove(p.getUniqueId());
                     removeDrone(f);
@@ -112,6 +113,8 @@ public final class BombDroneGuard extends BukkitRunnable implements Listener {
                 drone.teleport(new Location(l.getWorld(), l.getX(), l.getY() + 0.6, l.getZ(), l.getYaw(), 0f));
             }
             int age = tick - f.start;
+            // Сбит взрывом гранатомёта (метку ставит патч MilitaryCraft LauncherTweaks).
+            if (tags.contains("drone_shotdown")) { p.removeScoreboardTag("drone_shotdown"); end(p, f, true); continue; }
             if (age > MAX_TICKS) end(p, f, false);
             else if (age > CRASH_GRACE && inBlock(p)) end(p, f, true);
         }

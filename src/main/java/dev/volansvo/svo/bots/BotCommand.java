@@ -73,6 +73,18 @@ public final class BotCommand implements CommandExecutor {
                 sender.sendMessage(ChatColor.GREEN + "Доложено.");
                 return true;
             }
+            case "blast": {
+                // /asvobot blast <бот> [радиус] - зона взрыва в 4 блоках от бота через 5 с (проверка ухода от метеора)
+                Bot b = args.length > 1 ? bm.byName(args[1]) : null;
+                org.bukkit.entity.Player bp = args.length > 1 ? org.bukkit.Bukkit.getPlayerExact(args[1]) : null;
+                if (b == null || bp == null) { sender.sendMessage(ChatColor.RED + "Нет такого бота."); return true; }
+                double r = 14;
+                try { if (args.length > 2) r = Double.parseDouble(args[2]); } catch (NumberFormatException ignored) {}
+                org.bukkit.Location at = bp.getLocation().add(3, 0, 3);
+                BlastZones.add(at, r, 5000);
+                sender.sendMessage(ChatColor.YELLOW + "Зона " + at.getBlockX() + "," + at.getBlockY() + "," + at.getBlockZ() + " r" + (int) r);
+                return true;
+            }
             case "pvo": {
                 // /asvobot pvo <бот> [smelt] - поставить ПВО сейчас (или сходить пережечь уголь)
                 Bot b = args.length > 1 ? bm.byName(args[1]) : null;

@@ -91,6 +91,9 @@ public class VolanSVO extends JavaPlugin {
         miniDrones = new dev.volansvo.svo.managers.MiniDroneDriver(this);
         miniDrones.runTaskTimer(this, 1L, 1L);
         getCommand("asvominidrone").setExecutor(miniDrones);
+        rocketDriver = new dev.volansvo.svo.managers.RocketDriver();
+        rocketDriver.runTaskTimer(this, 1L, 1L);
+        getCommand("asvorocket").setExecutor(rocketDriver);
         getLogger().info("VolanSVO enabled.");
     }
 
@@ -98,6 +101,7 @@ public class VolanSVO extends JavaPlugin {
     public void onDisable() {
         // Каждый шаг отдельно: ошибка в одном не должна помешать сохранить статистику и знания ботов.
         try { if (miniDrones != null) miniDrones.shutdown(); } catch (Throwable t) { getLogger().warning("shutdown drones: " + t); }
+        try { if (rocketDriver != null) rocketDriver.shutdown(); } catch (Throwable t) { getLogger().warning("shutdown rockets: " + t); }
         try { if (gameManager != null) gameManager.forceStop(); } catch (Throwable t) { getLogger().warning("shutdown game: " + t); }
         try { if (botManager != null) botManager.shutdown(); } catch (Throwable t) { getLogger().warning("shutdown bots: " + t); }
         try { if (bossbarManager != null) bossbarManager.cleanup(); } catch (Throwable t) { getLogger().warning("shutdown bossbars: " + t); }
@@ -106,6 +110,7 @@ public class VolanSVO extends JavaPlugin {
     }
 
     private dev.volansvo.svo.managers.MiniDroneDriver miniDrones;
+    private dev.volansvo.svo.managers.RocketDriver rocketDriver;
 
     public static VolanSVO getInstance() { return instance; }
 

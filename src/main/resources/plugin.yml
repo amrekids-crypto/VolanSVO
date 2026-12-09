@@ -44,6 +44,9 @@ commands:
   asvobot:
     description: Боты СВО (список/удалить всех/перечитать настройки)
     usage: /asvobot [list|why <ник>|dump <ник>|show <ник>|perf|removeall|reload]
+  asvorocket:
+    description: Служебная, её вызывает предмет rockets (полёт ракеты Ракетницы)
+    usage: /asvorocket <игрок> <тег> [all]
   asvominidrone:
     description: Служебная, её вызывает предмет minidrone (полёт дрона-самонаводки)
     usage: /asvominidrone <игрок>

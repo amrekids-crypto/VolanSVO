@@ -390,6 +390,8 @@ public class ChaosManager {
         if (!w.isChunkLoaded(cx, cz)) return;
 
         final int groundY = w.getHighestBlockYAt((int) Math.floor(fx), (int) Math.floor(fz));
+        // Боты слышат свист и уходят: сила 20 - ранит до ~40 блоков, насмерть ближе 25.
+        dev.volansvo.svo.bots.BlastZones.add(new Location(w, fx, groundY + 1, fz), 30, METEOR_WARNING_TICKS * 50 + 2200);
 
         // Долгий свист (кастомный звук) - играем СЕЙЧАС, за METEOR_WARNING_TICKS (4 сек) ДО
         // того как фаербол реально появится и полетит (см. spawnMeteorFall ниже). Раньше звук

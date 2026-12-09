@@ -596,6 +596,33 @@ public final class BotManager implements Listener {
         }
     }
 
+    private final java.util.Set<java.util.UUID> meteorArrows = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<java.util.UUID, Boolean>());
+
+    /** Стрела из метеорной пушки (EI prem_meteor_crossbow): запоминаем, где воткнётся - там будет взрыв. */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onMeteorLaunch(org.bukkit.event.entity.ProjectileLaunchEvent e) {
+        if (!(e.getEntity().getShooter() instanceof Player)) return;
+        Player p = (Player) e.getEntity().getShooter();
+        if (isMeteorGun(p.getInventory().getItemInMainHand()) || isMeteorGun(p.getInventory().getItemInOffHand())) {
+            if (meteorArrows.size() > 200) meteorArrows.clear();
+            meteorArrows.add(e.getEntity().getUniqueId());
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onMeteorHit(org.bukkit.event.entity.ProjectileHitEvent e) {
+        if (!meteorArrows.remove(e.getEntity().getUniqueId())) return;
+        // EI: при попадании в блок через 5 с там взрывается крипер (ExplosionRadius 5): насмерть
+        // до 6-7 блоков, ранит до 10. Боты уходят за 14.
+        Location at = e.getHitBlock() != null ? e.getHitBlock().getLocation().add(0.5, 1, 0.5) : e.getEntity().getLocation();
+        BlastZones.add(at, 14, 5500);
+    }
+
+    private static boolean isMeteorGun(org.bukkit.inventory.ItemStack it) {
+        String id = Items.eiId(it);
+        return id != null && id.toLowerCase(java.util.Locale.ROOT).contains("meteor");
+    }
+
     /** Человек открыл сундук: здесь лутают. */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onContainerOpen(org.bukkit.event.inventory.InventoryOpenEvent e) {

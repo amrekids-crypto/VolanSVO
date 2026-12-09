@@ -249,6 +249,16 @@ final class AirOps {
      * Раз в секунду. danger - бой, бегство, лечение: тогда ничего не затеваем, а начатый путь
      * к машине бросаем. calm - спокойное дело (лут, обход): можно поставить артиллерию.
      */
+    /** Пешая часть (идём к машине, ставим, идём к артиллерии) - бросаем, например от взрыва. */
+    boolean abortWalk(int now, String why) {
+        if (mode == Mode.WALK || mode == Mode.PLACE || mode == Mode.SITE || mode == Mode.ARTY_WALK || mode == Mode.ARTY_PLACE) {
+            ban(kind, now, 20 * 15);
+            finish(now, why);
+            return true;
+        }
+        return false;
+    }
+
     void plan(Player p, int now, boolean danger, boolean calm, boolean enemyClose) {
         if (mode == Mode.WALK || mode == Mode.PLACE || mode == Mode.SITE || mode == Mode.ARTY_WALK || mode == Mode.ARTY_PLACE) {
             if (enemyClose) { ban(kind, now, 20 * 20); finish(now, "враг рядом, не до техники"); }
