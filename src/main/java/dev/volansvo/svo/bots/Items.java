@@ -80,7 +80,7 @@ public final class Items {
 
     /** Тип плагинного предмета (по id и видимому названию без цветов). */
     public static Custom customType(ItemStack it) {
-        if (it == null || !it.hasItemMeta() || warkitId(it) != null) return Custom.UNKNOWN;
+        if (it == null || !it.hasItemMeta() || warkitId(it) != null || AirOps.itemKind(it) != null) return Custom.UNKNOWN;
         StringBuilder sb = new StringBuilder();
         String ei = eiId(it);
         if (ei != null) sb.append(ei).append(' ');
@@ -171,6 +171,8 @@ public final class Items {
     public static Kind kind(ItemStack it, VolanHooks hooks) {
         if (it == null || it.getType().isAir()) return Kind.NONE;
         if (hooks.isNukeButton(it)) return Kind.NUKE;
+        // Су-30, дирижабль, БПЛА, артиллерия: не оружие в руке, ими занимается AirOps.
+        if (AirOps.itemKind(it) != null) return Kind.NONE;
         String wid = warkitId(it);
         if (wid != null) return warkitKind(wid, it);
         Material m = it.getType();
@@ -444,6 +446,8 @@ public final class Items {
 
     /** Насколько бот хочет держать предмет (для подбора и выбора, что взять из сундука). */
     public static double value(ItemStack it, VolanHooks hooks, ItemLearning learning) {
+        String air = AirOps.itemKind(it);
+        if (air != null) return AirOps.UAV.equals(air) ? 45 : 38;
         Kind k = kind(it, hooks);
         switch (k) {
             case NUKE: return 1000;

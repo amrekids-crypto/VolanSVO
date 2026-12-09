@@ -714,6 +714,10 @@ public final class BotManager implements Listener {
             Bot fb = bots.get(victim.getUniqueId());
             if (fb == null || fb.fallImmune(tick)) return;
         }
+        // Пилота MilitaryCraft (БПЛА, Су-30, дирижабль) плагин сам бережёт от своих же взрывов и
+        // от удара при катапультировании: такую отмену не трогаем, иначе бот гибнет от своего подрыва.
+        Bot pb = bots.get(victim.getUniqueId());
+        if (pb != null && pb.pilotImmune(tick)) return;
         LivingEntity attacker = (e instanceof EntityDamageByEntityEvent) ? source(((EntityDamageByEntityEvent) e).getDamager()) : null;
         boolean victimBot = isBot(victim);
         boolean attackerBot = attacker instanceof Player && isBot((Player) attacker);

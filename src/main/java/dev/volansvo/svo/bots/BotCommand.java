@@ -64,6 +64,15 @@ public final class BotCommand implements CommandExecutor {
                     ? ChatColor.GREEN + "Ставит «Волю Аллаха»." : ChatColor.RED + "Не может (нет предмета, не на земле или некуда ставить).");
                 return true;
             }
+            case "intel": {
+                // /asvobot intel <бот> <враг> - доклад своего: враг вон там (для проверки техники на стенде)
+                Bot b = args.length > 2 ? bm.byName(args[1]) : null;
+                org.bukkit.entity.Player e = args.length > 2 ? org.bukkit.Bukkit.getPlayerExact(args[2]) : null;
+                if (b == null || e == null) { sender.sendMessage(ChatColor.RED + "Нет такого бота или врага."); return true; }
+                b.onCallout(e, e.getLocation(), bm.now());
+                sender.sendMessage(ChatColor.GREEN + "Доложено.");
+                return true;
+            }
             case "pvo": {
                 // /asvobot pvo <бот> [smelt] - поставить ПВО сейчас (или сходить пережечь уголь)
                 Bot b = args.length > 1 ? bm.byName(args[1]) : null;

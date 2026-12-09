@@ -227,6 +227,7 @@ public final class Bot {
     private double evadeDist0;
     private int stillTick;
     private final Rides rides;
+    private final AirOps air;
     private final EiKit eikit;
     private int nextEiMaintain;
     long cpuNanos, cpuWindow;       // время тика (замер нагрузки)
@@ -324,6 +325,15 @@ public final class Bot {
         this.rides.log = this::note;
         this.rides.knownEnemy = r -> knownEnemy(r, 20 * 30);
         this.rides.vehicleLove = persona.vehicles;
+        this.air = new AirOps(mgr, hooks, id, name, motor, slot -> {
+            Player bp = player();
+            return bp != null && hold(bp, slot, mgr.now());
+        });
+        this.air.log = this::note;
+        this.air.knownEnemy = r -> knownEnemy(r, 20 * 30);
+        this.air.artyTarget = this::artyTarget;
+        this.air.allyNear = this::allyNearPoint;
+        this.air.vehicleLove = persona.vehicles;
     }
 
     Player player() {
@@ -533,6 +543,7 @@ public final class Bot {
         learnKey = null;
         builder.stopMining(null);
         rides.reset(null);
+        air.reset(null);
         minedBlock = null;
         towerTo = Integer.MIN_VALUE;
         shareTo = null;
@@ -680,6 +691,9 @@ public final class Bot {
     /** Действует защита от падения после крюка или ранца (её отмену урона не возвращаем). */
     boolean fallImmune(int now) { return leap != null || now < leapImmuneUntil + 10; }
 
+    /** Бот пилотирует машину MilitaryCraft или только что из неё вышел. */
+    boolean pilotImmune(int now) { return air.immune(now); }
+
     /** Не повторяться: true - эту реплику бот недавно уже говорил (и запоминаем её). */
     boolean repeats(String line) { return skill.memory && memory.repeats(line); }
 
@@ -791,6 +805,11 @@ public final class Bot {
             if (!pilot.active()) stowDrone(p, now);
             return;
         }
+        // Прицел артиллерии: бот на время стал наблюдателем, обычный мозг стоит.
+        if (air.active() && p.getGameMode() == GameMode.SPECTATOR) {
+            try { air.tick(p, now); } catch (Throwable t) { mgr.warn("air " + name, t); air.reset(p); }
+            return;
+        }
         if (p.getGameMode() == GameMode.SPECTATOR) return;
         if (!hooks.gameActive() || !hooks.inGame(id)) { motor.stop(p); return; }
         try { eikit.tick(p, now); } catch (Throwable t) { mgr.warn("ei " + name, t); }
@@ -802,6 +821,9 @@ public final class Bot {
             try { think(p, now); } catch (Throwable t) { mgr.warn("think " + name, t); }
         }
         if (pilot.active()) return; // только что запустили дрон - ходьба больше не управляет
+        try {
+            if (air.active() && air.tick(p, now)) return; // летим, идём к машине, стреляем артиллерией
+        } catch (Throwable t) { mgr.warn("air " + name, t); air.reset(p); }
         try {
             if (rides.tick(p, now, visibleEnemy(now))) return; // едем на технике или тросе
             if (rides.shootFromSeat()) { fightFromSeat(p, now); return; }
@@ -818,6 +840,12 @@ public final class Bot {
 
     private void think(Player p, int now) {
         perceive(p, now);
+        // В небе (или в прицеле артиллерии) смотрим и запоминаем врагов, остальное ждёт посадки.
+        if (air.flying()) return;
+        if (now >= nextAirScan) {
+            nextAirScan = now + 5;
+            try { scanAir(p, now); } catch (Throwable t) { mgr.warn("scanAir " + name, t); }
+        }
         // Смотрели в карту, а тут враг - карту из рук, не дочитав.
         if (glanceSlot >= 0 && target != null && target.visible) { glanceSlot = -1; glanceUntil = -1; nextInventory = now; }
         if (now >= nextInventory && now >= busyUntil) {
@@ -940,8 +968,14 @@ public final class Bot {
         }
         try {
             if (rides.inTank() && target != null && target.last != null) rides.setDest(target.last);
-            rides.plan(p, now, travelGoal(), dangerGoal());
+            if (!air.active()) rides.plan(p, now, travelGoal(), dangerGoal());
         } catch (Throwable t) { mgr.warn("ride plan " + name, t); }
+        try {
+            boolean close = now - lastHurt < 60 || target != null && target.last != null && now - target.seenTick < 60
+                && target.last.distance(p.getLocation()) < 30;
+            if (!rides.active() && !pilot.active() && leap == null && gearUse == null && pvoStage == 0)
+                air.plan(p, now, dangerGoal() && goal != Goal.CHASE, calmGoal(), close);
+        } catch (Throwable t) { mgr.warn("air plan " + name, t); }
     }
 
     /**
@@ -1712,10 +1746,15 @@ public final class Bot {
 
         nav.setModify(tunnelGoal());
         Location rideWalk = rides.walkTarget();
+        Location airWalk = rideWalk == null ? air.walkTarget() : null;
         if (rideWalk != null) {
             nav.setGoal(rideWalk, 0);
             m = nav.tick(p, now);
             if (nav.getFailures() >= 3) { rides.walkFailed(now); nav.clear(); }
+        } else if (airWalk != null) {
+            nav.setGoal(airWalk, 1);
+            m = nav.tick(p, now);
+            if (nav.getFailures() >= 3) { air.walkFailed(p, now); nav.clear(); }
         } else
         switch (goal) {
             case NUKE: {
@@ -5155,6 +5194,105 @@ public final class Bot {
         return false;
     }
 
+    /** Живой тиммейт ближе r к точке. */
+    private boolean allyNearPoint(Location l, double r) {
+        for (Player o : l.getWorld().getPlayers()) {
+            if (o.getUniqueId().equals(id) || o.getGameMode() != GameMode.SURVIVAL || !hooks.sameTeam(id, o.getUniqueId())) continue;
+            if (o.getLocation().distanceSquared(l) < r * r) return true;
+        }
+        return false;
+    }
+
+    private int nextAirScan, airWarnAt = -1000;
+    private final java.util.Map<UUID, double[]> airPrev = new java.util.HashMap<UUID, double[]>();
+    private Location airThreatAt;
+
+    /**
+     * Противодействие технике MilitaryCraft. Видно и слышно издалека, поэтому как игрок:
+     * БПЛА летит к нам - уходим под крышу и в стороны (он идёт на таран); Су-30 пикирует
+     * на нас - в укрытие; дирижабль над головой или бомба в воздухе - прочь из-под неё;
+     * падают снаряды артиллерии (светятся и свистят) - бежим из зоны разрыва.
+     */
+    private void scanAir(Player p, int now) {
+        Location me = p.getLocation();
+        World w = p.getWorld();
+        Location threat = null;
+        int ticks = 0;
+        String why = null;
+        for (Player o : w.getPlayers()) {
+            if (o == p || !o.isInsideVehicle() || hooks.sameTeam(id, o.getUniqueId())) continue;
+            String k = AirOps.kindOf(AirOps.seatId(o));
+            if (k == null) continue;
+            Location ol = o.getLocation();
+            double d = ol.distance(me);
+            // Машины MilitaryCraft двигают телепортом, скорость у сущности нулевая: считаем по смещению.
+            double[] pr = airPrev.get(o.getUniqueId());
+            airPrev.put(o.getUniqueId(), new double[]{ol.getX(), ol.getY(), ol.getZ(), now});
+            if (pr == null || now - pr[3] > 30 || now - pr[3] < 1) continue;
+            double dt = now - pr[3];
+            Vector v = new Vector((ol.getX() - pr[0]) / dt, (ol.getY() - pr[1]) / dt, (ol.getZ() - pr[2]) / dt);
+            Vector to = me.toVector().subtract(ol.toVector());
+            double closing = v.lengthSquared() < 1e-4 || to.lengthSquared() < 1e-4 ? 0 : v.clone().normalize().dot(to.clone().normalize());
+            if (AirOps.UAV.equals(k) && d < 110 && (closing > 0.8 || d < 14)) {
+                threat = ol; ticks = 50; why = "БПЛА летит на меня";
+            } else if (AirOps.JET.equals(k) && d < 170 && closing > 0.9 && v.getY() < -0.2) {
+                threat = me.clone(); ticks = 70; why = "Су-30 пикирует на меня";
+            } else if (AirOps.SHIP.equals(k) && Math.hypot(to.getX(), to.getZ()) < 22 && ol.getY() > me.getY() + 5) {
+                threat = new Location(w, ol.getX(), me.getY(), ol.getZ()); ticks = 60; why = "дирижабль над головой";
+            }
+            if (threat != null) break;
+        }
+        if (threat == null) {
+            for (org.bukkit.entity.Entity b : AirOps.shipBombs(me, 14)) {
+                if (b.getLocation().getY() > me.getY() - 2) { threat = new Location(w, b.getLocation().getX(), me.getY(), b.getLocation().getZ()); ticks = 40; why = "бомба сверху"; break; }
+            }
+        }
+        if (threat == null) {
+            for (double[] sh : AirOps.Arty.shells(w)) {
+                if (sh[3] > 90 || sh[3] < 0) continue;
+                if (Math.hypot(sh[0] - me.getX(), sh[2] - me.getZ()) > 18) continue;
+                threat = new Location(w, sh[0], sh[1], sh[2]); ticks = (int) sh[3] + 30; why = "артобстрел";
+                break;
+            }
+        }
+        if (threat == null) return;
+        // Та же угроза почти там же - точку отхода не пересчитываем.
+        boolean same = airThreatAt != null && airThreatAt.getWorld() == w && airThreatAt.distanceSquared(threat) < 25;
+        if (!same || droneThreat == null) {
+            droneThreat = threat.clone();
+            airThreatAt = threat.clone();
+        }
+        droneThreatUntil = Math.max(droneThreatUntil, now + ticks);
+        if (now - airWarnAt > 20 * 8) {
+            airWarnAt = now;
+            note(name + ": " + why + ", ухожу");
+            if (rnd.nextDouble() < 0.35) mgr.chat(p, BotChatter.Topic.DRONE, 0.5, null, null);
+        }
+    }
+
+    /**
+     * Куда бить артиллерией с установки в from: враг, которого видели не позже 20 с назад,
+     * не ближе 35 блоков к установке и 30 к нам, без своих в 22 блоках от него. Лучше тот,
+     * кого видели недавно и кто стоит (сидит в доме, лутает), чем бегущий.
+     */
+    private Location artyTarget(Location from) {
+        Player p = player();
+        if (p == null || from == null) return null;
+        int now = mgr.now();
+        Location best = null;
+        double bs = 1e9;
+        for (Contact c : contacts.values()) {
+            if (!(c.entity instanceof Player) || c.entity.isDead() || c.last == null || now - c.seenTick > 20 * 20) continue;
+            Player o = (Player) c.entity;
+            if (o.getGameMode() != GameMode.SURVIVAL || hooks.sameTeam(id, o.getUniqueId()) || !o.getWorld().equals(from.getWorld())) continue;
+            double d = c.last.distance(from);
+            if (d < 35 || d > 900 || c.last.distance(p.getLocation()) < 30 || allyNearPoint(c.last, 22)) continue;
+            double s = (now - c.seenTick) + c.velocity.length() * 400;
+            if (s < bs) { bs = s; best = c.last.clone(); }
+        }
+        return best;
+    }
+
     private boolean startPvoPlace(Player p, int now, int slot, Location toward, String why) {
         if (!PvoKit.allySafe() && allyNear(p, 35) && !"по команде".equals(why)) { nextPvo = now + 20 * 10; return false; }
         Block g = pvoSpot(p, toward);
@@ -7723,6 +7861,7 @@ public final class Bot {
     private double value(ItemStack it) {
         if (it == null || it.getType().isAir()) return 0;
         if (Rides.vehicleItem(it) != null) return 22; // техника MilitaryCraft
+        if (AirOps.itemKind(it) != null) return 30; // Су-30, дирижабль, БПЛА, артиллерия
         if (PvoKit.isTurretItem(it)) return 24; // ПВО MilitaryCraft
         String gid = WarKit.id(it);
         if (gid != null) return WarKit.value(gid); // снаряжение warkit, которым бот пользуется
@@ -8812,7 +8951,7 @@ public final class Bot {
             ItemStack it = inv.getItem(i);
             if (it == null || it.getType().isAir()) continue;
             if (hooks.isNukeButton(it) || it.getType() == Material.FILLED_MAP) continue;
-            if (Rides.vehicleItem(it) != null) continue;
+            if (Rides.vehicleItem(it) != null || AirOps.itemKind(it) != null) continue;
             if (isFallSaver(it) || Leap.isGear(it) || isRiftItem(it) || PvoKit.isTurretItem(it) || WarKit.id(it) != null) continue; // держим, пока не понадобится
             if (PvoKit.isCoal(it.getType()) && pvoOwner(p)) continue; // топливо для ПВО
             if (now() < busyUntil && i == inv.getHeldItemSlot()) continue;
@@ -9018,6 +9157,10 @@ public final class Bot {
                 }
                 if (Rides.vehicleItem(it) != null) {
                     for (ItemStack o : inv.getContents()) if (Rides.vehicleItem(o) != null) return false;
+                    return true;
+                }
+                if (AirOps.itemKind(it) != null) {
+                    for (ItemStack o : inv.getContents()) if (AirOps.itemKind(o) != null) return false;
                     return true;
                 }
                 return false;
@@ -10323,7 +10466,7 @@ public final class Bot {
             + (goal == Goal.FIGHT ? " бой=" + fightWhy : "")
             + (now < gatherUntil ? " добыча" + Builder.blockCount(p) + "/" + gatherNeed + (gatherBlock == null ? "" : "@" + gatherBlock.getX() + "," + gatherBlock.getY() + "," + gatherBlock.getZ() + ":" + gatherBlock.getType()) : "");
         return name + " [" + persona.describe() + "] goal=" + goal + " target=" + t + " hp=" + (p == null ? 0 : (int) p.getHealth())
-            + " path=" + nav.hasPath() + " reach=" + nav.reaches() + " fails=" + nav.getFailures() + nav.debug() + modes + rides.state()
+            + " path=" + nav.hasPath() + " reach=" + nav.reaches() + " fails=" + nav.getFailures() + nav.debug() + modes + rides.state() + air.state()
             + (goal == Goal.CAVE ? " cave=" + caveDigging + "/" + caveDx + "," + caveDz + "/" + caveWhy : "")
             + (nav.getGoal() == null ? "" : " to=" + nav.getGoal().getBlockX() + "," + nav.getGoal().getBlockY() + "," + nav.getGoal().getBlockZ())
             + (p == null ? "" : " use=" + p.isHandRaised() + " busy=" + (busyUntil - mgr.now()) + " held=" + p.getInventory().getItemInMainHand().getType());
