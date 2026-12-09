@@ -1095,7 +1095,7 @@ public final class Bot {
             if (bl.getWorld().equals(w) && bl.distanceSquared(p.getLocation()) < 7 * 7) markDanger(bl, 60, now);
         }
         for (Entity e : p.getNearbyEntities(18, 10, 18)) {
-            if (e instanceof Snowball) { watchGrenade(p, e, now); continue; }
+            if (e instanceof Snowball || e instanceof BlockDisplay) { watchGrenade(p, e, now); continue; }
             if (e instanceof TNTPrimed && e.getLocation().distanceSquared(p.getLocation()) < 8 * 8) {
                 markDanger(e.getLocation(), ((TNTPrimed) e).getFuseTicks() + 15, now);
                 continue;
@@ -4685,6 +4685,7 @@ public final class Bot {
                     note(name + " бросает " + Items.warkitId(p.getInventory().getItemInMainHand()) + " в " + e.getName() + " d=" + (int) d);
                     BotNms.useItem(p, false);
                     nextThrow = now + 20 * (5 + rnd.nextInt(5));
+                    lastThrowAt = now;
                     nextInventory = now + 10;
                 }
                 break;
@@ -4791,6 +4792,7 @@ public final class Bot {
         note(name + " закидывает гранату за укрытие к " + t.entity.getName() + " d=" + (int) d);
         BotNms.useItem(p, false);
         nextThrow = now + 20 * (5 + rnd.nextInt(5));
+        lastThrowAt = now;
         nextInventory = now + 10;
         hiddenThrowGo = false;
         return true;
@@ -6102,17 +6104,33 @@ public final class Bot {
     private final Set<UUID> nadesSeen = new HashSet<UUID>();
     private static final org.bukkit.NamespacedKey PROJ_TYPE = new org.bukkit.NamespacedKey("warkit", "proj_type");
     private Location flashFrom;
+    private int lastThrowAt = -999;
     private int flashUntil;
 
     private void watchGrenade(Player p, Entity e, int now) {
-        if (!(e instanceof Snowball) || nadesSeen.contains(e.getUniqueId())) return;
-        String type = e.getPersistentDataContainer().get(PROJ_TYPE, org.bukkit.persistence.PersistentDataType.STRING);
-        if (type == null || "smoke_grenade".equals(type)) return;
-        Object sh = ((Snowball) e).getShooter();
-        if (sh instanceof Player && (((Player) sh).getUniqueId().equals(id) || hooks.sameTeam(id, ((Player) sh).getUniqueId()))) return;
+        if (nadesSeen.contains(e.getUniqueId())) return;
+        String type;
         Location l = e.getLocation();
+        if (e instanceof BlockDisplay) {
+            // Брошенная граната MilitaryCraft - маленький прыгающий блок незерита (осколочная, светошумовая,
+            // импульсная, газ - по виду не различить). Свою, только что брошенную, не пугаемся.
+            if (((BlockDisplay) e).getBlock().getMaterial() != Material.NETHERITE_BLOCK) return;
+            // Своя: граната (рукой или из гранатомёта) появляется у самых глаз бросившего.
+            if (l.distance(p.getEyeLocation()) < 3 || now - lastThrowAt < 50 && l.distance(p.getLocation()) < 5) { nadesSeen.add(e.getUniqueId()); return; }
+            type = "grenade";
+        } else {
+            type = e.getPersistentDataContainer().get(PROJ_TYPE, org.bukkit.persistence.PersistentDataType.STRING);
+            if (type == null || "smoke_grenade".equals(type)) return;
+            Object sh = ((Snowball) e).getShooter();
+            if (sh instanceof Player && (((Player) sh).getUniqueId().equals(id) || hooks.sameTeam(id, ((Player) sh).getUniqueId()))) return;
+        }
         double d = l.distance(p.getLocation());
         if (d > ("flash_grenade".equals(type) ? 16 : 10)) return;
+        // Непонятно какая граната: часто отворачиваемся (вдруг светошумовая), но всегда отбегаем.
+        if ("grenade".equals(type) && rnd.nextDouble() < 0.35 + persona.caution * 0.3) {
+            markDanger(l, 60, now);
+            type = "flash_grenade";
+        }
         nadesSeen.add(e.getUniqueId());
         if (nadesSeen.size() > 40) nadesSeen.clear();
         // Заметил ли: летит перед глазами - почти всегда, сбоку и сзади - реже.
@@ -6125,7 +6143,7 @@ public final class Bot {
             note(name + " светошумовая: отворачиваюсь");
             return;
         }
-        Location land = l.clone().add(e.getVelocity().multiply(6));
+        Location land = e instanceof BlockDisplay ? l : l.clone().add(e.getVelocity().multiply(6));
         markDanger(land, "molotov".equals(type) ? 120 : 45, now);
         note(name + " граната " + type + " рядом, отбегаю");
     }
