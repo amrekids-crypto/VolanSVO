@@ -584,6 +584,14 @@ public final class Bot {
         coverFrom = null;
         pvoAlarm = null;
         pvoCoverWanted = false;
+        gearUse = null;
+        gearStage = 0;
+        maxim = null;
+        wallHoldUntil = 0;
+        c4FireAt = -1;
+        scanUntil = 0;
+        markedId = null;
+        myCharges.clear();
         dodgeFrom = null;
         dodgePoint = null;
         ladderUntil = -1;
@@ -880,6 +888,7 @@ public final class Bot {
             maybeCraft(p, now);
             maybePvo(p, now);
             lookForTurrets(p, now);
+            maybeGearCalm(p, now);
             maybeGlanceMap(p, now);
         } catch (Throwable t) { mgr.warn("craft/map " + name, t); }
         watchdog(p, now);
@@ -1086,6 +1095,7 @@ public final class Bot {
             if (bl.getWorld().equals(w) && bl.distanceSquared(p.getLocation()) < 7 * 7) markDanger(bl, 60, now);
         }
         for (Entity e : p.getNearbyEntities(18, 10, 18)) {
+            if (e instanceof Snowball) { watchGrenade(p, e, now); continue; }
             if (e instanceof TNTPrimed && e.getLocation().distanceSquared(p.getLocation()) < 8 * 8) {
                 markDanger(e.getLocation(), ((TNTPrimed) e).getFuseTicks() + 15, now);
                 continue;
@@ -1307,6 +1317,12 @@ public final class Bot {
             boolean mob = !(t.entity instanceof Player);
             if (mob && mobFightHopeless(p, t, now)) return Goal.DODGE;
             if (mob) return (tDist < 20 || t.attackedMe) ? Goal.FIGHT : Goal.EVADE;
+            // С ножом/мечом против стрелка на открытом месте бежать на ствол глупо: уходим из-под огня
+            // и ищем подход с укрытием (решает раз на врага; добить еле живого - бежим напролом).
+            if (!forced && tVisible && tDist > 12 && !hasAnyGun(p) && enemyShoots(t.entity) && !rushing(p, t, now) && meleeFlee(t, now))
+                return evade(now, tDist, tVisible);
+            // FPV или бомбер при себе: уходим за укрытие и воюем дроном.
+            if (!forced && droneRetreat(p, t, tDist, tVisible, ratio, now)) return evade(now, tDist, tVisible);
             // С пустыми руками в драку не лезем: сначала лут (как сделал бы человек после высадки).
             if (!armed && !forced && !late) {
                 if (tDist < 10 && enemyPower(t) > power) return evade(now, tDist, tVisible);
@@ -1669,6 +1685,8 @@ public final class Bot {
         if (riftStage > 0 && riftStep(p, now)) return;
         if (pvoStage > 0 && pvoStep(p, now)) return;
         if (smeltStage > 0 && smeltStep(p, now)) return;
+        if (gearUse != null && gearStep(p, now)) return;
+        if (flashFrom != null && flashStep(p, now)) return;
         if (pressBlock != null && pressStep(p, now)) return;
 
         // Застряли (крыша без спуска, тупик) - выходим тем же путём или спрыгиваем.
@@ -1800,6 +1818,12 @@ public final class Bot {
                 if (!m.active) { Vector away = loc.toVector().subtract(from.toVector()); dmx = away.getX(); dmz = away.getZ(); directMove = true; }
                 if (skill.traits && persona.panicky() && p.getHealth() < 9) strafe = ((now / 9) & 1) == 0 ? 0.7f : -0.7f;
                 tryPearlEscape(p, from, now);
+                // Отходим из-под огня стрелка: стенка из блоков между нами, дальше уходим за ней.
+                if (target != null && target.visible && now - lastHurt < 20 && now >= nextCoverWall && Builder.blockCount(p) >= 2
+                        && target.last.distance(loc) > 7 && enemyShoots(target.entity) && evadeCover(now)) {
+                    nextCoverWall = now + 30;
+                    if (builder.cover(p, target.last)) { note(name + " стенка от " + target.entity.getName() + ", отхожу за ней"); motor.stop(p); return; }
+                }
                 // Сильно ранен, враг рядом и видит - уходим порталом, как игрок.
                 if (target != null && target.visible && p.getHealth() < 10 && target.last.distance(loc) < 30
                         && startRift(p, now, "ухожу от " + target.entity.getName())) return;
@@ -3842,7 +3866,7 @@ public final class Bot {
 
     private void checkTrapped(Player p, int now) {
         if (now < escapeUntil) return;
-        if (smeltStage > 0 || pvoStage > 0) { trapAnchor = null; return; } // у печки или у ПВО стоим нарочно
+        if (smeltStage > 0 || pvoStage > 0 || gearUse != null) { trapAnchor = null; return; } // у печки, ПВО, пулемёта стоим нарочно
         if (now < gatherUntil) { trapSince = now; return; } // добываем блоки на месте - это не ловушка
         // Сменилась цель (бой -> уход от зоны): кружение ради старой цели ловушкой не считаем.
         // Но если с прошлой цели стоим на месте (уступ, яма) - это та же ловушка, счёт не сбрасываем.
@@ -4391,6 +4415,8 @@ public final class Bot {
         double d = seen.distance(loc);
 
         if (kamikazeReady(p, now) && kamikazeStep(p, now, e, d)) return;
+        // Враг за пулемётом, мы в его секторе: в укрытие (цель DODGE со следующего тика).
+        if (visible && dodgeEnemyMaxim(p, e, d, now)) { motor.stop(p); return; }
 
         // Предметы ExecutableItems (ракетница, снайперка, огнемёт...): если что-то
         // подходит к этой дистанции - применяем, этот тик на это и уходит.
@@ -4401,6 +4427,8 @@ public final class Bot {
         if (visible && tryTank(p, now, d, seen)) return;
         // ПВО при себе и уголь: ставим рядом, по пехоте на 30 блоках она бьёт не хуже, чем по небу.
         if (visible && tryPvo(p, now, d, seen)) return;
+        // Стенка-бойница, колючка, пулемёт MilitaryCraft.
+        if (tryGearFight(p, now, t, d, seen, visible)) return;
         // Враг только что скрылся за укрытием рядом: закидываем туда гранату.
         if (!visible && throwAtHidden(p, now, t, d)) return;
 
@@ -4423,6 +4451,9 @@ public final class Bot {
         }
         // Драться нечем - кулаками, а не луком без стрел/пустым стволом в руке.
         if (w == Weapon.MELEE && slot < 0) slot = freeHandSlot(p);
+        // Маркер при себе: первым ударом по новому врагу метим его (потом 5 минут видно, где он).
+        int mk = w == Weapon.MELEE ? markerSlot(p, e, d) : -1;
+        if (mk >= 0) slot = mk;
         boolean ready = slot < 0 || hold(p, slot, now);
         // Только что сменил предмет в руке: первое действие им - не в тот же миг.
         if (now < handReadyAt) ready = false;
@@ -4451,6 +4482,11 @@ public final class Bot {
         // У врага только рукопашное - не пятимся от него со стволом (так нас догоняли и
         // били руками), а стоим и стреляем, двигаясь боком.
         if (lo > 1.5 && (w == Weapon.GUN || w == Weapon.AUTO || w == Weapon.SPRAYER) && meleeOnly(e)) lo = 0;
+        // Огнемёт/химия у врага бьют на 5-6 блоков: со стволом к нему не подходим.
+        Items.Kind ek = enemyKind(e);
+        if (ek == Items.Kind.SPRAYER && (ranged || w == Weapon.LAUNCHER)) lo = Math.max(lo, 8);
+        // Напролом: сильнее или враг еле живой - сближаемся и добиваем.
+        else if (rushing(p, t, now)) { lo = 0; if (ranged) hi = Math.min(hi, 12); }
 
         if (now >= strafeSwitchAt) {
             strafeDir = rnd.nextDouble() < 0.5 + skill.strafeBias ? 1 : -1;
@@ -4544,6 +4580,7 @@ public final class Bot {
             if (handOk && d <= 3.05 && p.getAttackCooldown() >= 0.92f && critWindow && aimedAt(p, e, 18f)) {
                 BotNms.attack(p, e);
                 tauntOnAttack(p, e);
+                if ("marker".equals(WarKit.id(p.getInventory().getItemInMainHand()))) onMarkerHit(e, now);
                 critJumped = false;
                 wtapUntil = now + 2;
                 if (learnKey == null) maybeStartLearning(p, e, now, p.getInventory().getItemInMainHand());
@@ -4564,8 +4601,12 @@ public final class Bot {
         if (longShot && fwd == 0 && !afloat) { side = 0f; sneak = true; }
 
         boolean bump = onGround && BotNms.horizontalCollision(p) || afloat;
-        Tactics.Spot sp = d > hi + 6 || d < Math.max(lo, 4) ? null : combatSpot(p, now, t, seen, (lo + hi) / 2, hi - lo, true);
-        if (sp != null) {
+        // За своей стенкой-бойницей ноги стоят, стреляем через бойницу.
+        boolean walled = (ranged || w == Weapon.LAUNCHER) && behindWall(p, now, d);
+        Tactics.Spot sp = walled || d > hi + 6 || d < Math.max(lo, 4) ? null : combatSpot(p, now, t, seen, (lo + hi) / 2, hi - lo, true);
+        if (walled) {
+            BotNms.sneak(p, false);
+        } else if (sp != null) {
             spotStep(p, now, sp, side, bump);
         } else if (d > hi + 6) {
             nav.setGoal(e.getLocation(), 6);
@@ -5016,7 +5057,7 @@ public final class Bot {
 
     /** Раз в 1-2 секунды: поставить, заправить, сходить пережечь уголь. */
     private void maybePvo(Player p, int now) {
-        if (pvoStage > 0 || smeltStage > 0 || now < nextPvo) return;
+        if (pvoStage > 0 || smeltStage > 0 || gearUse != null || now < nextPvo) return;
         nextPvo = now + 20 + rnd.nextInt(20);
         if (p.isInsideVehicle() || !BotNms.onGround(p) || BotNms.inWater(p) || now < busyUntil || chestOpenAt >= 0
                 || rides.active() || leap != null || !PvoKit.available()) return;
@@ -5436,6 +5477,660 @@ public final class Bot {
         if (ay > ax && ay > az) return dy > 0 ? 1 : 0;
         if (ax > az) return dx > 0 ? 5 : 4;
         return dz > 0 ? 3 : 2;
+    }
+
+    // ---- Снаряжение MilitaryCraft (warkit, см. WarKit): ремкомплект, камуфляж, сканер, маркер,
+    // стенка-бойница, колючка, C4, пулемёт «Максим». Ставится то, что подходит к моменту.
+
+    /** Что сейчас применяем (id warkit) и на каком шаге. */
+    private String gearUse, gearWhy;
+    private int gearStage, gearUntil, gearSince, gearCount, nextGearCalm, nextGearFight;
+    /** Блок, по которому кликаем (ставим на него). */
+    private Location gearAt;
+    private final Map<String, Integer> gearCd = new HashMap<String, Integer>();
+    /** Сканер работает до тика; маркер: кого пометили и до какого тика видим. */
+    private int scanUntil, nextScanRead, markedUntil, nextMarkRead;
+    private UUID markedId;
+    private final Set<UUID> markedOnce = new HashSet<UUID>();
+    /** Стоим за своей стенкой-бойницей. */
+    private Location wallSpot;
+    private int wallHoldUntil;
+    /** Куда смотрит стенка (стороны света, yaw), бойница - только в эту сторону. */
+    private float wallYaw;
+    /** Свои заряды C4 и подрыв (тик, когда жмём). */
+    private final List<Location> myCharges = new ArrayList<Location>();
+    private int c4FireAt = -1;
+    /** Свой пулемёт, за которым сидим; очередь и пауза между очередями. */
+    private Object maxim;
+    private int maximShotAt, maximBurst, maximPauseUntil, maximIdleSince;
+
+    private boolean gearReady(String id, int now) {
+        Integer c = gearCd.get(id);
+        return c == null || now >= c;
+    }
+
+    private int countGear(Player p, String id) {
+        int n = 0;
+        for (int i = 0; i < 36; i++) {
+            ItemStack it = p.getInventory().getItem(i);
+            if (id.equals(WarKit.id(it))) n += it.getAmount();
+        }
+        return n;
+    }
+
+    private boolean holdingPosition(int now) {
+        return goal == Goal.HOLD || goal == Goal.PLAN && planHoldSince >= 0 && now - planHoldSince > 60;
+    }
+
+    private void startGear(Player p, int now, String id, Location at, String why) {
+        gearUse = id;
+        gearWhy = why;
+        gearAt = at == null ? null : at.clone();
+        gearStage = 1;
+        gearSince = now;
+        gearUntil = now + 20 * 8;
+        note(name + " " + gearName(id) + ": " + why);
+    }
+
+    private void endGear(Player p, int now, String why, int cooldown) {
+        if (gearUse == null) return;
+        if (why != null) note(name + " " + gearName(gearUse) + ": " + why);
+        gearCd.put(gearUse, now + cooldown);
+        if ("maxim".equals(gearUse) && WarKit.manning(p)) {
+            BotNms.sneak(p, true); // присед - встать из-за пулемёта
+            BotNms.sneak(p, false);
+        }
+        gearUse = null;
+        gearStage = 0;
+        gearAt = null;
+        maxim = null;
+    }
+
+    private static String gearName(String id) {
+        switch (id) {
+            case "repair_kit": return "ремкомплект";
+            case "camo_cloak": return "камуфляж";
+            case "recon_scanner": return "сканер";
+            case "marker": return "маркер";
+            case "firing_wall": return "стенка-бойница";
+            case "barbed_wire": return "колючка";
+            case "c4": return "C4";
+            case "maxim": return "«Максим»";
+            default: return id;
+        }
+    }
+
+    /** Сильнее всего изношенный кусок брони (0 - новый, 1 - вот-вот сломается). */
+    private static double armorWear(Player p) {
+        double w = 0;
+        for (ItemStack a : p.getInventory().getArmorContents()) {
+            if (a == null || !(a.getItemMeta() instanceof org.bukkit.inventory.meta.Damageable)) continue;
+            int max = a.getType().getMaxDurability();
+            if (max <= 0) continue;
+            w = Math.max(w, ((org.bukkit.inventory.meta.Damageable) a.getItemMeta()).getDamage() / (double) max);
+        }
+        return w;
+    }
+
+    /** Земля (твёрдый блок, над ним пусто), ближайшая по высоте к ногам, в точке x,z. */
+    private Location groundBlock(Player p, double x, double z) {
+        World w = p.getWorld();
+        int bx = (int) Math.floor(x), bz = (int) Math.floor(z), by = p.getLocation().getBlockY() - 1;
+        for (int k = 0; k <= 6; k++) {
+            int dy = (k & 1) == 0 ? -(k / 2) : (k + 1) / 2;
+            Block b = w.getBlockAt(bx, by + dy, bz);
+            if (b.getType().isSolid() && b.getRelative(BlockFace.UP).isPassable() && b.getRelative(BlockFace.UP, 2).isPassable())
+                return b.getLocation();
+        }
+        return null;
+    }
+
+    /** Земля в dist блоках от нас в сторону toward. */
+    private Location groundToward(Player p, Location toward, double dist) {
+        Location l = p.getLocation();
+        Vector d = toward.toVector().subtract(l.toVector()).setY(0);
+        if (d.lengthSquared() < 0.01) return null;
+        d.normalize().multiply(dist);
+        return groundBlock(p, l.getX() + d.getX(), l.getZ() + d.getZ());
+    }
+
+    /** Откуда ждать врага, когда держим точку: где шумно, иначе со стороны центра зоны. */
+    private Location threatSide(Player p, int now) {
+        Location l = p.getLocation();
+        Contact c = freshestContact(now, 20 * 60);
+        if (c != null && c.last != null && c.last.getWorld().equals(l.getWorld()) && c.last.distanceSquared(l) > 9) return c.last;
+        double[] h = threat().hottest(l.getX(), l.getZ(), 80, 0.5, now);
+        if (h != null && Math.hypot(h[0] - l.getX(), h[1] - l.getZ()) > 6) return new Location(l.getWorld(), h[0], l.getY(), h[1]);
+        org.bukkit.WorldBorder wb = l.getWorld().getWorldBorder();
+        Location c0 = wb.getCenter();
+        if (Math.hypot(c0.getX() - l.getX(), c0.getZ() - l.getZ()) > 15) return new Location(l.getWorld(), c0.getX(), l.getY(), c0.getZ());
+        double a = rnd.nextDouble() * Math.PI * 2;
+        return l.clone().add(Math.cos(a) * 20, 0, Math.sin(a) * 20);
+    }
+
+    /** У врага в руках то, чем бьют издалека. */
+    private boolean enemyShoots(LivingEntity e) {
+        if (!(e instanceof Player)) return false;
+        switch (Items.kind(((Player) e).getInventory().getItemInMainHand(), hooks)) {
+            case GUN: case LAUNCHER: case BOW: case CROSSBOW: case CUSTOM: return true;
+            default: return false;
+        }
+    }
+
+    /** Раз в 1-2 с вне боя: подлатать броню, включить сканер, засесть в камуфляже, заложить C4, поставить пулемёт. */
+    private void maybeGearCalm(Player p, int now) {
+        gearTick(p, now);
+        if (gearUse != null || now < nextGearCalm || pvoStage > 0 || smeltStage > 0 || p.isInsideVehicle() || now < busyUntil) return;
+        nextGearCalm = now + 20 + rnd.nextInt(20);
+        if (!WarKit.available()) { nextGearCalm = now + 20 * 60; return; }
+        boolean seen = target != null && target.visible;
+        boolean calm = calmGoal() && !seen && now - lastHurt > 20 * 6;
+        if (WarKit.slot(p, "repair_kit") >= 0 && calm && gearReady("repair_kit", now) && armorWear(p) > 0.35) {
+            startGear(p, now, "repair_kit", null, "броня изношена на " + (int) (armorWear(p) * 100) + "%");
+            return;
+        }
+        int s = WarKit.slot(p, "recon_scanner");
+        if (s >= 0 && now >= scanUntil && gearReady("recon_scanner", now) && !seen && (calmGoal() || goal == Goal.HUNT || goal == Goal.CENTER)
+                && freshestContact(now, 20 * 45) == null && hooks.alivePlayers().size() > 1) {
+            if (hold(p, s, now) && now >= handReadyAt) {
+                BotNms.useItem(p, false);
+                p.swingMainHand();
+                scanUntil = now + 20 * 60;
+                nextScanRead = now + 30;
+                gearCd.put("recon_scanner", now + 20 * 90);
+                note(name + " включил сканер: никого не видно уже давно");
+            }
+            return;
+        }
+        if (WarKit.slot(p, "camo_cloak") >= 0 && gearReady("camo_cloak", now) && !seen && now - lastHurt > 20 * 3 && BotNms.onGround(p)
+                && !BotNms.inWater(p) && zoneEdge(p) > 20) {
+            String why = null;
+            if (holdingPosition(now) && (persona.caution > 0.35 || persona.patience > 0.5)) why = "засада";
+            else if (p.getHealth() < 9 && find(p, Items.Kind.HEAL) < 0 && freshestContact(now, 20 * 20) != null) why = "прячусь раненым";
+            if (why != null) { startGear(p, now, "camo_cloak", null, why); return; }
+        }
+        if (WarKit.slot(p, "c4") >= 0 && gearReady("c4", now) && myCharges.size() < 2 && holdingPosition(now)) {
+            Location at = groundToward(p, threatSide(p, now), 3.5);
+            if (at != null) { startGear(p, now, "c4", at, "закладываю на подходе к позиции"); return; }
+            gearCd.put("c4", now + 20 * 20);
+        }
+        if (WarKit.slot(p, "maxim") >= 0 && gearReady("maxim", now) && holdingPosition(now) && WarKit.ownMaxim(p, 30) == null) {
+            Location at = groundToward(p, threatSide(p, now), 1.6);
+            if (at != null) { startGear(p, now, "maxim", at, "держу точку"); return; }
+            gearCd.put("maxim", now + 20 * 20);
+        }
+    }
+
+    /** Каждый тик: сканер и маркер подсказывают, где враги; подрыв C4, когда враг у заряда. */
+    private void gearTick(Player p, int now) {
+        if (now < scanUntil && now >= nextScanRead) {
+            nextScanRead = now + 40;
+            Player near = null;
+            double nd = Double.MAX_VALUE;
+            for (Player e : hooks.alivePlayers()) {
+                if (e.getUniqueId().equals(id) || !e.getWorld().equals(p.getWorld()) || hooks.sameTeam(id, e.getUniqueId())) continue;
+                double d = e.getLocation().distance(p.getLocation());
+                if (d < nd) { nd = d; near = e; }
+            }
+            Contact c = near == null ? null : contact(near);
+            if (c != null && !c.visible && nd < 200) {
+                // Сканер даёт только расстояние: место бот прикидывает по тому, как оно меняется на ходу.
+                double f = Math.max(4, nd * 0.2);
+                c.last = near.getLocation().add(rnd.nextGaussian() * f, 0, rnd.nextGaussian() * f);
+                c.seenTick = now;
+                c.learn(Belief.Source.MAP, f, now);
+                threat().add(c.last.getX(), c.last.getZ(), 1.0, now);
+            }
+        }
+        if (markedId != null && now < markedUntil && now >= nextMarkRead) {
+            nextMarkRead = now + 30;
+            Player m = org.bukkit.Bukkit.getPlayer(markedId);
+            if (m == null || m.isDead() || m.getGameMode() == GameMode.SPECTATOR) markedId = null;
+            else if (m.getWorld().equals(p.getWorld())) {
+                Contact c = contact(m);
+                if (!c.visible) {
+                    c.last = m.getLocation();
+                    c.seenTick = now;
+                    c.learn(Belief.Source.CALLOUT, 2.0, now);
+                }
+            }
+        }
+        if (myCharges.isEmpty()) return;
+        if (now % 40 == 0 && !WarKit.hasCharge(id)) { myCharges.clear(); c4FireAt = -1; return; }
+        if (c4FireAt >= 0) {
+            if (now < c4FireAt) return;
+            c4FireAt = -1;
+            BotNms.sneak(p, true);
+            BotNms.pressJump(p, true);
+            BotNms.pressJump(p, true);
+            BotNms.sneak(p, false);
+            note(name + " C4: подорвал");
+            myCharges.clear();
+            return;
+        }
+        if (now % 5 != 0) return;
+        Location me = p.getLocation();
+        for (Location ch : myCharges) {
+            if (!ch.getWorld().equals(me.getWorld())) continue;
+            double my = ch.distance(me);
+            if (my < 7 || my > 45) continue; // сами под взрывом или не видим заряд
+            for (Player e : hooks.alivePlayers()) {
+                if (e.getUniqueId().equals(id) || !e.getWorld().equals(me.getWorld()) || hooks.sameTeam(id, e.getUniqueId())) continue;
+                if (e.getLocation().distance(ch) > 3.2) continue;
+                Contact c = contacts.get(e.getUniqueId());
+                boolean watch = c != null && c.visible || my < 16 || p.hasLineOfSight(e);
+                if (!watch) continue;
+                // Заметил врага у заряда: жмём не мгновенно, а как человек.
+                c4FireAt = now + 4 + rnd.nextInt(9);
+                note(name + " C4: " + e.getName() + " у заряда");
+                return;
+            }
+        }
+    }
+
+    /** В бою: стенка-бойница, колючка перед бегущим на нас, пулемёт. true - занялись. */
+    private boolean tryGearFight(Player p, int now, Contact t, double d, Location seen, boolean visible) {
+        if (!visible || gearUse != null || now < nextGearFight || p.isInsideVehicle() || now < busyUntil || !BotNms.onGround(p)) return false;
+        nextGearFight = now + 5 + rnd.nextInt(6);
+        if (!WarKit.available()) { nextGearFight = now + 20 * 60; return false; }
+        boolean player = t.entity instanceof Player;
+        if (WarKit.slot(p, "firing_wall") >= 0 && player && gearReady("firing_wall", now) && d >= 12 && d <= 45 && hasAnyGun(p)
+                && now >= wallHoldUntil && (now - lastHurt < 60 || enemyShoots(t.entity))
+                && rnd.nextDouble() < 0.45 + persona.caution * 0.45) {
+            Location at = groundToward(p, seen, 1.4);
+            if (at != null) { startGear(p, now, "firing_wall", at, "перестрелка с " + t.entity.getName()); return true; }
+        }
+        boolean closing = t.velocity != null && t.velocity.clone().setY(0).dot(p.getLocation().toVector().subtract(seen.toVector()).setY(0).normalize()) > 0.08;
+        if (WarKit.slot(p, "barbed_wire") >= 0 && gearReady("barbed_wire", now) && d >= 4.5 && d <= 16 && hasAnyGun(p)
+                && meleeOnly(t.entity) && closing) {
+            Location at = groundToward(p, seen, Math.min(3, d * 0.4));
+            if (at != null) { startGear(p, now, "barbed_wire", at, t.entity.getName() + " бежит врукопашную"); return true; }
+        }
+        if (WarKit.slot(p, "maxim") >= 0 && gearReady("maxim", now) && d >= 14 && d <= 50 && now - lastHurt > 30
+                && !closing && WarKit.ownMaxim(p, 30) == null) {
+            Location at = groundToward(p, seen, 1.6);
+            if (at != null) { startGear(p, now, "maxim", at, "по " + t.entity.getName() + " на " + (int) d + " бл"); return true; }
+        }
+        return false;
+    }
+
+    /** Ударить врага маркером (раз на врага): потом 5 минут видно, где он. Слот маркера или -1. */
+    private int markerSlot(Player p, LivingEntity e, double d) {
+        if (!(e instanceof Player) || d > 3.2 || markedOnce.contains(e.getUniqueId()) || p.getHealth() < 9) return -1;
+        return WarKit.slot(p, "marker");
+    }
+
+    private void onMarkerHit(LivingEntity e, int now) {
+        markedOnce.add(e.getUniqueId());
+        markedId = e.getUniqueId();
+        markedUntil = now + 20 * 290;
+        nextMarkRead = now + 20;
+        note(name + " маркер: пометил " + e.getName());
+    }
+
+    /** Стоим за стенкой-бойницей: не стрейфим, стреляем через бойницу. */
+    private boolean behindWall(Player p, int now, double d) {
+        if (wallSpot == null || now >= wallHoldUntil || d < 8 || !wallSpot.getWorld().equals(p.getWorld())) return false;
+        Location l = p.getLocation();
+        double off = Math.hypot(wallSpot.getX() - l.getX(), wallSpot.getZ() - l.getZ());
+        if (off > 3) { wallHoldUntil = 0; return false; }
+        // Враг ушёл вбок от бойницы или линия огня упирается в стенку - выходим из-за неё.
+        if (target != null && target.entity != null) {
+            Location aim = target.entity.getLocation().add(0, target.entity.getHeight() * 0.6, 0);
+            if (Math.abs(Motor.wrap(yawTo(p, aim) - wallYaw)) > 26) { wallHoldUntil = 0; return false; }
+            Location eye = p.getEyeLocation();
+            Vector dir = aim.toVector().subtract(eye.toVector());
+            if (dir.lengthSquared() > 0.01 && p.getWorld().rayTraceBlocks(eye, dir.normalize(), 2.5,
+                    org.bukkit.FluidCollisionMode.NEVER, true) != null && off < 0.35) { wallHoldUntil = 0; return false; }
+        }
+        BotNms.sneak(p, false);
+        if (off > 0.35) driveSafe(p, wallSpot.getX() - l.getX(), wallSpot.getZ() - l.getZ(), 0.4, 0f, false, false);
+        else driveSafe(p, 0, 0, 0, 0f, false, false);
+        if (now - lastHurt < 10) wallHoldUntil = Math.max(wallHoldUntil, now + 20 * 6);
+        return true;
+    }
+
+    /** Шаги применения. true - этот тик занят. */
+    private boolean gearStep(Player p, int now) {
+        if (gearUse == null) return false;
+        boolean manned = "maxim".equals(gearUse) && gearStage >= 5;
+        if (now > gearUntil || goal == Goal.DROP || goal == Goal.DODGE || goal == Goal.HEAL && !manned || goal == Goal.ZONE && zoneEdge(p) < 10) {
+            endGear(p, now, "прервал на шаге " + gearStage, 20 * 8);
+            return false;
+        }
+        switch (gearUse) {
+            case "repair_kit": return repairStep(p, now);
+            case "camo_cloak": return camoStep(p, now);
+            case "maxim": if (gearStage >= 3) return maximStep(p, now); // поставили - садимся
+            default: return placeStep(p, now);
+        }
+    }
+
+    private boolean repairStep(Player p, int now) {
+        motor.stop(p);
+        BotNms.sneak(p, false);
+        if (target != null && target.visible) { endGear(p, now, "враг рядом", 20 * 10); return false; }
+        if (gearStage == 1) {
+            int s = WarKit.slot(p, "repair_kit");
+            if (s < 0) { endGear(p, now, "нет", 20 * 30); return false; }
+            if (!hold(p, s, now) || now < handReadyAt || !"repair_kit".equals(WarKit.id(p.getInventory().getItemInMainHand()))) return true;
+            BotNms.useItem(p, false);
+            p.swingMainHand();
+            gearStage = 2;
+            gearUntil = now + 20 * 5;
+            return true;
+        }
+        // 4 с стоим на месте с ремкомплектом в руке.
+        Location look = attention(p, now, true);
+        if (look != null) motor.turn(p, yawTo(p, look), pitchTo(p, look), Math.min(skill.turnSpeed, 8f));
+        if (now >= gearSince + 20 * 5 - 2 || now + 1 >= gearUntil) { endGear(p, now, "подлатал броню, износ " + (int) (armorWear(p) * 100) + "%", 20 * 60); return false; }
+        return true;
+    }
+
+    private boolean camoStep(Player p, int now) {
+        motor.stop(p);
+        BotNms.sneak(p, false);
+        if (gearStage == 1) {
+            int s = WarKit.slot(p, "camo_cloak");
+            if (s < 0) { endGear(p, now, "нет", 20 * 30); return false; }
+            if (!hold(p, s, now) || now < handReadyAt || !"camo_cloak".equals(WarKit.id(p.getInventory().getItemInMainHand()))) return true;
+            BotNms.useItem(p, false);
+            p.swingMainHand();
+            gearStage = 2;
+            gearSince = now;
+            gearUntil = now + ("засада".equals(gearWhy) ? 20 * 60 : 20 * 35);
+            return true;
+        }
+        if (now - gearSince > 10 && !WarKit.disguised(p)) { endGear(p, now, "маскировка слетела", 20 * 20); return false; }
+        if (now - lastHurt < 5) { endGear(p, now, "по мне попали", 20 * 20); return false; }
+        if (target != null && target.visible && target.last != null && target.last.distance(p.getLocation()) < 6) {
+            endGear(p, now, "враг вплотную, бью из засады", 20 * 20);
+            return false;
+        }
+        if ("прячусь раненым".equals(gearWhy) && p.getHealth() >= 16) { endGear(p, now, "отлежался", 20 * 20); return false; }
+        if (zoneEdge(p) < 12) { endGear(p, now, "зона подходит", 20 * 20); return false; }
+        // Сидим тихо, только изредка поворачиваем голову (движение сняло бы маскировку).
+        if ((now & 15) == 0) {
+            Location look = attention(p, now, true);
+            if (look != null) motor.turn(p, yawTo(p, look), pitchTo(p, look), 4f);
+        }
+        if (now + 1 >= gearUntil) { endGear(p, now, "отсиделся", 20 * 20); return false; }
+        return true;
+    }
+
+    /** Поставить предмет кликом по блоку gearAt (стенка, колючка, C4, пулемёт). */
+    private boolean placeStep(Player p, int now) {
+        if (gearAt == null || !gearAt.getWorld().equals(p.getWorld())) { endGear(p, now, "некуда", 20 * 10); return false; }
+        Location l = p.getLocation();
+        Location face = gearAt.clone().add(0.5, 1.0, 0.5);
+        if (gearStage == 1) {
+            int s = WarKit.slot(p, gearUse);
+            if (s < 0) { endGear(p, now, "нет", 20 * 30); return false; }
+            if (face.distance(p.getEyeLocation()) > 4.2) {
+                nav.setGoal(gearAt.clone().add(0.5, 1, 0.5), 2);
+                Navigator.Move m = nav.tick(p, now);
+                if (nav.getFailures() >= 3) { endGear(p, now, "не подойти", 20 * 20); return false; }
+                double dx = m.active && nav.hasPath() ? m.dx : face.getX() - l.getX(), dz = m.active && nav.hasPath() ? m.dz : face.getZ() - l.getZ();
+                motor.turn(p, Motor.yawTo(dx, dz), 0f, skill.turnSpeed);
+                motor.drive(p, dx, dz, 1.0, 0f, m.jump || BotNms.horizontalCollision(p) && BotNms.onGround(p), false);
+                return true;
+            }
+            motor.stop(p);
+            BotNms.sneak(p, false);
+            if (!hold(p, s, now) || now < handReadyAt || !gearUse.equals(WarKit.id(p.getInventory().getItemInMainHand()))) return true;
+            Location eye = p.getEyeLocation();
+            double cx = face.getX() - eye.getX(), cy = face.getY() - 0.05 - eye.getY(), cz = face.getZ() - eye.getZ();
+            if (!motor.aim(p, Motor.yawTo(cx, cz), Motor.pitchTo(cx, cy, cz), 6f)) return true;
+            gearCount = countGear(p, gearUse);
+            BotNms.useItemOn(p, gearAt.getBlockX(), gearAt.getBlockY(), gearAt.getBlockZ(), 1);
+            p.swingMainHand();
+            gearStage = 2;
+            gearUntil = now + 12;
+            return true;
+        }
+        motor.stop(p);
+        if (countGear(p, gearUse) >= gearCount) {
+            if (now + 1 >= gearUntil) { endGear(p, now, "не встало у " + gearAt.getBlockX() + "," + gearAt.getBlockY() + "," + gearAt.getBlockZ(), 20 * 20); return false; }
+            return true;
+        }
+        switch (gearUse) {
+            case "firing_wall":
+                wallSpot = l.getBlock().getLocation().add(0.5, 0, 0.5);
+                wallHoldUntil = now + 20 * 15;
+                wallYaw = Math.round(motor.yaw() / 90f) * 90f;
+                endGear(p, now, "поставил, стреляю через бойницу", 20 * 30);
+                return false;
+            case "barbed_wire":
+                remember(gearAt, now + 20 * 120); // сами в неё не лезем
+                endGear(p, now, "натянул у " + gearAt.getBlockX() + "," + gearAt.getBlockZ(), 20 * 25);
+                return false;
+            case "c4":
+                myCharges.add(gearAt.clone().add(0.5, 1, 0.5));
+                endGear(p, now, "заложил у " + gearAt.getBlockX() + "," + gearAt.getBlockY() + "," + gearAt.getBlockZ(), 20 * 30);
+                return false;
+            default: // maxim: садимся за него
+                gearStage = 3;
+                gearUntil = now + 20 * 6;
+                return true;
+        }
+    }
+
+    private boolean maximStep(Player p, int now) {
+        if (gearStage == 3 || gearStage == 4) {
+            if (maxim == null) maxim = WarKit.ownMaxim(p, 8);
+            Entity hb = maxim == null ? null : WarKit.maximHitbox(maxim);
+            if (hb == null || !hb.isValid()) {
+                if (now + 1 >= gearUntil) endGear(p, now, "пулемёт не нашёлся", 20 * 30);
+                return true;
+            }
+            if (WarKit.manning(p)) {
+                gearStage = 5;
+                gearUntil = now + 20 * 90;
+                maximIdleSince = now;
+                note(name + " «Максим»: сел за пулемёт");
+                return true;
+            }
+            if (gearStage == 4 && now - gearSince < 20) return true; // ждём, сели ли
+            Location c = hb.getLocation().add(0, 0.6, 0);
+            Location l = p.getLocation();
+            if (c.distance(p.getEyeLocation()) > 2.8) {
+                double dx = c.getX() - l.getX(), dz = c.getZ() - l.getZ();
+                motor.turn(p, Motor.yawTo(dx, dz), 0f, skill.turnSpeed);
+                motor.drive(p, dx, dz, 0.6, 0f, BotNms.horizontalCollision(p) && BotNms.onGround(p), false);
+                return true;
+            }
+            motor.stop(p);
+            Location eye = p.getEyeLocation();
+            double cx = c.getX() - eye.getX(), cy = c.getY() - eye.getY(), cz = c.getZ() - eye.getZ();
+            if (!motor.aim(p, Motor.yawTo(cx, cz), Motor.pitchTo(cx, cy, cz), 8f)) return true;
+            BotNms.interact(p, hb);
+            p.swingMainHand();
+            gearStage = 4;
+            gearSince = now;
+            return true;
+        }
+        // 5: сидим за пулемётом.
+        if (!WarKit.manning(p) || maxim == null) { endGear(p, now, "встал из-за пулемёта", 20 * 20); return false; }
+        float fwd = WarKit.maximYaw(maxim);
+        LivingEntity e = target != null && target.visible ? target.entity : null;
+        Location l = p.getLocation();
+        if (now - lastHurt < 4 && (e == null || Math.abs(Motor.wrap(yawTo(p, e.getLocation()) - fwd)) > 66)) {
+            endGear(p, now, "бьют сбоку, ухожу с пулемёта", 20 * 20);
+            return false;
+        }
+        if (e != null) {
+            double d = e.getLocation().distance(l);
+            float yaw = yawTo(p, e.getLocation());
+            float off = Math.abs(Motor.wrap(yaw - fwd));
+            if (d < 5 || off > 66 && d < 20) { endGear(p, now, e.getName() + " обошёл сектор", 20 * 20); return false; }
+            if (off <= 66 && d <= 60) {
+                maximIdleSince = now;
+                gearUntil = Math.max(gearUntil, now + 20 * 30);
+                Location aim = aimPoint(p, e.getLocation(), e.getHeight(), target, Weapon.GUN);
+                updateAimNoise(p, e, d, now);
+                motor.track(p, yawTo(p, aim) + aimOffYaw, pitchTo(p, aim) + aimOffPitch, skill.turnSpeed);
+                if (reactionLeft > 0) { reactionLeft--; return true; }
+                // Очередями: 15-35 выстрелов, пауза, перегрев переждать.
+                if (WarKit.overheated(maxim) || now < maximPauseUntil) return true;
+                if (now >= maximShotAt && aimedAt(p, e, (float) (Math.toDegrees(Math.atan2(0.6, Math.max(1, d))) + 2))) {
+                    BotNms.clickAir(p);
+                    maximShotAt = now + 2;
+                    if (++maximBurst >= 15 + rnd.nextInt(21)) { maximBurst = 0; maximPauseUntil = now + 8 + rnd.nextInt(14); }
+                }
+                return true;
+            }
+        }
+        // Врага в секторе нет: оглядываем сектор; долго тихо и точку не держим - встаём.
+        if ((now & 7) == 0) {
+            float look = fwd + (float) (rnd.nextGaussian() * 25);
+            motor.turn(p, look, (float) (rnd.nextGaussian() * 4), 6f);
+        }
+        if (!holdingPosition(now) && now - maximIdleSince > 20 * 25) { endGear(p, now, "тихо, иду дальше", 20 * 30); return false; }
+        return true;
+    }
+
+    /** Вычистил сундук: иногда закладывает рядом C4 и ждёт, кто придёт следом. */
+    private void maybeBaitC4(Player p, int now, int[] c) {
+        if (c == null || gearUse != null || myCharges.size() >= 2 || !gearReady("c4", now) || WarKit.slot(p, "c4") < 0) return;
+        if (rnd.nextDouble() > 0.3 + persona.caution * 0.3) return;
+        int[][] around = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        int k = rnd.nextInt(4);
+        for (int i = 0; i < 4; i++) {
+            int[] o = around[(k + i) & 3];
+            Location g = groundBlock(p, c[0] + o[0] + 0.5, c[2] + o[1] + 0.5);
+            if (g != null && Math.abs(g.getBlockY() - (c[1] - 1)) <= 1) { startGear(p, now, "c4", g, "приманка у сундука"); return; }
+        }
+    }
+
+    // ---- Ответ на оружие врага: стенка из блоков, отход, напролом, сектор пулемёта, гранаты, дрон.
+
+    /** Чем враг сейчас воюет (то, что у него в руке). */
+    private Items.Kind enemyKind(LivingEntity e) {
+        if (!(e instanceof Player)) return Items.Kind.MELEE;
+        ItemStack h = ((Player) e).getInventory().getItemInMainHand();
+        Items.Kind k = Items.kind(h, hooks);
+        if (k == Items.Kind.CUSTOM) {
+            Items.Custom c = Items.customType(h);
+            if (c == Items.Custom.AUTO || c == Items.Custom.SHOTGUN) return Items.Kind.GUN;
+        }
+        return k;
+    }
+
+    private UUID rushId;
+
+    /**
+     * Идти напролом: сила заметно на нашей стороне или враг уже еле живой (по нашему урону).
+     * Тогда не держим дистанцию, а сближаемся и добиваем, пока он не отлечился.
+     */
+    private boolean rushing(Player p, Contact t, int now) {
+        if (!(t.entity instanceof Player) || !t.visible) return false;
+        double left = 20 - hurtGuess(t, now);
+        double ratio = myPower(p) / Math.max(0.05, enemyPower(t));
+        boolean rush = (ratio > 1.7 || left < 7 && p.getHealth() > left + 2) && p.getHealth() > 8 && persona.aggression > 0.2;
+        if (rush && !t.entity.getUniqueId().equals(rushId)) {
+            rushId = t.entity.getUniqueId();
+            note(name + " иду напролом на " + t.entity.getName() + (left < 7 ? " (еле живой)" : " (я сильнее)"));
+        }
+        return rush;
+    }
+
+    private UUID meleeFleeId;
+    private int meleeFleeUntil;
+    private boolean meleeFleeYes;
+
+    private boolean meleeFlee(Contact t, int now) {
+        if (!t.entity.getUniqueId().equals(meleeFleeId) || now >= meleeFleeUntil) {
+            meleeFleeId = t.entity.getUniqueId();
+            meleeFleeUntil = now + 20 * 20;
+            meleeFleeYes = rnd.nextDouble() < 0.3 + persona.caution * 0.5 - persona.aggression * 0.2;
+            if (meleeFleeYes) note(name + " у " + t.entity.getName() + " ствол, а у меня ближний бой: ухожу из-под огня");
+        }
+        return meleeFleeYes;
+    }
+
+    private int evadeCoverRoll = -1;
+    private boolean evadeCoverYes;
+
+    /** Отход под огнём: ставить ли стенку (решается раз за отход, у осторожных чаще). */
+    private boolean evadeCover(int now) {
+        if (evadeCoverRoll != evadeStart) {
+            evadeCoverRoll = evadeStart;
+            evadeCoverYes = rnd.nextDouble() < 0.35 + persona.caution * 0.45;
+        }
+        return evadeCoverYes;
+    }
+
+    /** Враг сидит за пулемётом, и мы у него в секторе: уходим за укрытие, а не бежим на ствол. */
+    private boolean dodgeEnemyMaxim(Player p, LivingEntity e, double d, int now) {
+        if (!(e instanceof Player) || d < 7 || d > 60 || !WarKit.available() || !WarKit.manning((Player) e)) return false;
+        Vector look = e.getLocation().getDirection().setY(0), to = p.getLocation().toVector().subtract(e.getLocation().toVector()).setY(0);
+        if (look.lengthSquared() < 0.01 || to.lengthSquared() < 0.01 || Math.toDegrees(look.angle(to)) > 72) return false;
+        boolean fresh = coverFrom == null || now >= coverUntil;
+        coverFrom = e.getLocation();
+        coverUntil = now + 80;
+        if (fresh) {
+            pvoCoverWanted = Builder.blockCount(p) >= 2 && d < 30 && rnd.nextDouble() < 0.4 + persona.caution * 0.4;
+            note(name + " " + e.getName() + " за пулемётом, я в секторе (" + (int) d + " бл): " + (pvoCoverWanted ? "стенка" : "ухожу вбок"));
+        }
+        markDanger(e.getLocation(), 80, now);
+        return true;
+    }
+
+    /** Гранаты MilitaryCraft (снежок с меткой warkit:proj_type), которые бот уже заметил. */
+    private final Set<UUID> nadesSeen = new HashSet<UUID>();
+    private static final org.bukkit.NamespacedKey PROJ_TYPE = new org.bukkit.NamespacedKey("warkit", "proj_type");
+    private Location flashFrom;
+    private int flashUntil;
+
+    private void watchGrenade(Player p, Entity e, int now) {
+        if (!(e instanceof Snowball) || nadesSeen.contains(e.getUniqueId())) return;
+        String type = e.getPersistentDataContainer().get(PROJ_TYPE, org.bukkit.persistence.PersistentDataType.STRING);
+        if (type == null || "smoke_grenade".equals(type)) return;
+        Object sh = ((Snowball) e).getShooter();
+        if (sh instanceof Player && (((Player) sh).getUniqueId().equals(id) || hooks.sameTeam(id, ((Player) sh).getUniqueId()))) return;
+        Location l = e.getLocation();
+        double d = l.distance(p.getLocation());
+        if (d > ("flash_grenade".equals(type) ? 16 : 10)) return;
+        nadesSeen.add(e.getUniqueId());
+        if (nadesSeen.size() > 40) nadesSeen.clear();
+        // Заметил ли: летит перед глазами - почти всегда, сбоку и сзади - реже.
+        Vector to = l.toVector().subtract(p.getEyeLocation().toVector());
+        boolean ahead = to.lengthSquared() > 0.01 && p.getEyeLocation().getDirection().angle(to) < Math.toRadians(70);
+        if (rnd.nextDouble() > (ahead ? 0.75 : 0.35) + persona.caution * 0.2) return;
+        if ("flash_grenade".equals(type)) {
+            flashFrom = l.clone();
+            flashUntil = now + 30;
+            note(name + " светошумовая: отворачиваюсь");
+            return;
+        }
+        Location land = l.clone().add(e.getVelocity().multiply(6));
+        markDanger(land, "molotov".equals(type) ? 120 : 45, now);
+        note(name + " граната " + type + " рядом, отбегаю");
+    }
+
+    /** Светошумовая: отвернуться и отойти, пока не хлопнула. */
+    private boolean flashStep(Player p, int now) {
+        if (flashFrom == null || now >= flashUntil || !flashFrom.getWorld().equals(p.getWorld())) { flashFrom = null; return false; }
+        Location l = p.getLocation();
+        float away = yawTo(p, flashFrom) + 180f;
+        motor.turn(p, away, 10f, Math.max(skill.turnSpeed, 25f));
+        driveSafe(p, l.getX() - flashFrom.getX(), l.getZ() - flashFrom.getZ(), 1.0, 0f, BotNms.horizontalCollision(p) && BotNms.onGround(p), true);
+        return true;
+    }
+
+    private int droneRetreatUntil, nextDroneRetreat;
+
+    /** Тактика: при FPV/бомбере не меряться стволами, а уйти за укрытие и достать врага дроном. */
+    private boolean droneRetreat(Player p, Contact t, double tDist, boolean tVisible, double ratio, int now) {
+        if (now < droneRetreatUntil) return (tVisible || now - t.seenTick < 40) && tDist < 50;
+        if (now < nextDroneRetreat || !(t.entity instanceof Player)) return false;
+        nextDroneRetreat = now + 20 * 6;
+        if (pilot.active() || now < pilot.nextUse || p.getHealth() < 10 || tDist < 10 || tDist > 45) return false;
+        if (findCustom(p, Items.Custom.FPV) < 0 && findCustom(p, Items.Custom.BOMBER) < 0) return false;
+        if (!(ratio < 1.2 || rnd.nextDouble() < persona.gadgets * 0.5)) return false;
+        droneRetreatUntil = now + 20 * 25;
+        note(name + " отхожу за укрытие, достану " + t.entity.getName() + " дроном");
+        return true;
     }
 
     private int meleeMoodAt;
@@ -6006,7 +6701,7 @@ public final class Bot {
         }
         if (st instanceof Lidded) ((Lidded) st).close();
         // Тактик оставляет у пустого сундука растяжку или мину: следующий за лутом нарвётся.
-        try { maybeTrapChest(p, now); } catch (Throwable t) { mgr.warn("trap " + name, t); }
+        try { maybeTrapChest(p, now); maybeBaitC4(p, now, chest); } catch (Throwable t) { mgr.warn("trap " + name, t); }
         searched.add(key(chest));
         chest = null;
         chestOpenAt = -1;
@@ -6219,6 +6914,8 @@ public final class Bot {
                     useful = true; break;
                 case GADGET: // мины и турели нужны тем, кто их ставит
                     useful = persona.gadgets > 0.4; break;
+                case NONE:
+                    useful = WarKit.id(st) != null; break;
                 case BOW: case CROSSBOW:
                     useful = hasArrows(p); break;
                 case CUSTOM: {
@@ -6303,7 +7000,7 @@ public final class Bot {
         }
         if (now - stillTick < 300) return;
         stillTick = now;
-        if (rides.active() || chestOpenAt >= 0 || now < busyUntil || p.isInsideVehicle() || smeltStage > 0 || pvoStage > 0) { stillTick = now; return; }
+        if (rides.active() || chestOpenAt >= 0 || now < busyUntil || p.isInsideVehicle() || smeltStage > 0 || pvoStage > 0 || gearUse != null) { stillTick = now; return; }
         if (now - lastTunnel < 40 && digCount < 25) return; // прокапываемся - это не зависание
         switch (goal) {
             case LOOT: case PICKUP: case ROAM: case FOLLOW: case HUNT: case AIRDROP: case SHARE: case ZONE: case PLAN:
@@ -6987,6 +7684,8 @@ public final class Bot {
         if (it == null || it.getType().isAir()) return 0;
         if (Rides.vehicleItem(it) != null) return 22; // техника MilitaryCraft
         if (PvoKit.isTurretItem(it)) return 24; // ПВО MilitaryCraft
+        String gid = WarKit.id(it);
+        if (gid != null) return WarKit.value(gid); // снаряжение warkit, которым бот пользуется
         if (isVest(it)) return 24; // пояс шахида: на крайний случай
         if (isFallSaver(it)) return 12; // парашют, зелье медленного падения
         if (Leap.isGear(it)) return 16;  // крюк-кошка, ранец
@@ -7748,9 +8447,12 @@ public final class Bot {
         if (!BotNms.onGround(p) || BotNms.inWater(p)) return;
         int fpv = findCustom(p, Items.Custom.FPV), bomber = findCustom(p, Items.Custom.BOMBER);
         if (fpv < 0 && bomber < 0) return;
+        // Отошли ради дрона: хватит того, что враг нас не видит и не стреляет.
+        boolean retreat = now < droneRetreatUntil;
         for (Contact c : contacts.values()) {
-            if (now - c.seenTick < 100 && c.last.distance(p.getLocation()) < 30) return; // враг рядом - не до дрона
+            if (retreat ? c.visible || now - c.seenTick < 30 : now - c.seenTick < 100 && c.last.distance(p.getLocation()) < 30) return; // враг рядом - не до дрона
         }
+        if (retreat && now - lastHurt < 30) return;
         boolean useFpv = fpv >= 0 && (bomber < 0 || rnd.nextBoolean());
         // Летим только к тому, о ком знаем (видели, слышали, сказали свои, заметили на карте).
         Player tgt = knownEnemy(useFpv ? 150 : 100, 20 * 30);
@@ -7760,6 +8462,7 @@ public final class Bot {
         motor.stop(p);
         note(name + " запускает " + (useFpv ? "FPV" : "Bombsender") + " на " + tgt.getName());
         pilot.launch(p, useFpv, tgt, now, skill);
+        droneRetreatUntil = 0;
         talk(p, BotChatter.Topic.PILOT, 0.3, 20 * 120, null);
     }
 
@@ -8068,7 +8771,7 @@ public final class Bot {
             if (it == null || it.getType().isAir()) continue;
             if (hooks.isNukeButton(it) || it.getType() == Material.FILLED_MAP) continue;
             if (Rides.vehicleItem(it) != null) continue;
-            if (isFallSaver(it) || Leap.isGear(it) || isRiftItem(it) || PvoKit.isTurretItem(it)) continue; // держим, пока не понадобится
+            if (isFallSaver(it) || Leap.isGear(it) || isRiftItem(it) || PvoKit.isTurretItem(it) || WarKit.id(it) != null) continue; // держим, пока не понадобится
             if (PvoKit.isCoal(it.getType()) && pvoOwner(p)) continue; // топливо для ПВО
             if (now() < busyUntil && i == inv.getHeldItemSlot()) continue;
             Items.Kind k = Items.kind(it, hooks);
@@ -9439,7 +10142,7 @@ public final class Bot {
         return builder.isMining() || now - lastTunnel < 40 || chestOpenAt >= 0 || now < busyUntil || now < craftUntil
             || now < typingUntil || now < gatherUntil || now < climbUntil || now < ladderUntil || leap != null || leapDest != null
             || rides.active() || p.isInsideVehicle() || now < escapeUntil || pitMode || glancing(now) || now < stillUntil
-            || now < wanderUntil || gadgetSpot != null || mirrorAt >= 0 || pvoStage > 0 || smeltStage > 0;
+            || now < wanderUntil || gadgetSpot != null || mirrorAt >= 0 || pvoStage > 0 || smeltStage > 0 || gearUse != null;
     }
 
     private int nextRules, idleSince, outsideSince = -1, lavaSince = -1, waterSince = -1, unarmedSince = -1;
@@ -9569,7 +10272,7 @@ public final class Bot {
         Player p = player();
         int now = mgr.now();
         String t = target == null ? "-" : target.entity.getName() + (target.visible ? "(v)" : "");
-        String modes = (now < escapeUntil ? " ловушка" : "") + (pitMode ? " яма" : "") + (now < climbUntil ? " лестница" : "") + (pvoStage > 0 ? " пво=" + pvoStage : "") + (smeltStage > 0 ? " печь=" + smeltStage : "")
+        String modes = (now < escapeUntil ? " ловушка" : "") + (pitMode ? " яма" : "") + (now < climbUntil ? " лестница" : "") + (pvoStage > 0 ? " пво=" + pvoStage : "") + (smeltStage > 0 ? " печь=" + smeltStage : "") + (gearUse != null ? " снар=" + gearUse + "/" + gearStage : "")
             + (now < wanderUntil ? " свой-путь" : "") + (platformChecks > 0 ? " постройка" + platformChecks : "") + (builder.isMining() ? " копает" : "")
             + (leap != null ? (leap.hook ? " крюк" : " ранец") + (leapPhase == 0 ? "-цель" : "-полёт") : "")
             + (now < typingUntil ? " печатает" : "") + (now < craftUntil ? " крафт" : "") + (now < ladderUntil ? " лестницы" : "")
