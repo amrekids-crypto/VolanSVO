@@ -7,6 +7,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
 import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundBundlePacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.syncher.EntityDataAccessor;
@@ -47,6 +48,7 @@ public final class TeamGlow implements Listener {
     /** Команда игрока на эту игру (выбывшему команду не сбрасываем). */
     private final Map<UUID, Integer> teamOf = new HashMap<UUID, Integer>();
     private static EntityDataAccessor<Byte> flagsAccessor;
+    private int tick;
 
     TeamGlow(VolanSVO plugin, BotManager bots, VolanHooks hooks) {
         this.plugin = plugin;
@@ -72,7 +74,17 @@ public final class TeamGlow implements Listener {
                 @Override
                 public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
                     Set<Integer> ids = glowFor.get(viewer);
-                    if (ids != null && !ids.isEmpty() && msg instanceof Packet) msg = transform((Packet<?>) msg, ids);
+                    if (ids != null && !ids.isEmpty() && msg instanceof Packet) {
+                        msg = transform((Packet<?>) msg, ids);
+                        // Тиммейт снова появился у зрителя (вернулся в зону прорисовки, телепорт, возрождение).
+                        // В пакете появления флагов нет, если они нулевые, и клиент рисовал его без свечения
+                        // до ближайшей переотправки. Шлём флаги сразу.
+                        int spawned = spawnedIn((Packet<?>) msg, ids);
+                        if (spawned >= 0) {
+                            final int sid = spawned;
+                            Bukkit.getScheduler().runTask(plugin, () -> resend(viewer, Collections.singleton(sid)));
+                        }
+                    }
                     super.write(ctx, msg, promise);
                 }
             });
@@ -112,6 +124,21 @@ public final class TeamGlow implements Listener {
         return pk;
     }
 
+    /** id тиммейта, если в пакете (или связке) есть его появление, иначе -1. */
+    private static int spawnedIn(Packet<?> pk, Set<Integer> ids) {
+        if (pk instanceof ClientboundAddEntityPacket) {
+            int id = ((ClientboundAddEntityPacket) pk).getId();
+            return ids.contains(id) ? id : -1;
+        }
+        if (pk instanceof ClientboundBundlePacket) {
+            for (Packet<?> sub : ((ClientboundBundlePacket) pk).subPackets()) {
+                int id = spawnedIn(sub, ids);
+                if (id >= 0) return id;
+            }
+        }
+        return -1;
+    }
+
     // =====================================================================  главный поток
 
     /** Раз в секунду: кто чьи тиммейты; новым - разослать флаги, ушедшим - убрать свечение. */
@@ -147,8 +174,8 @@ public final class TeamGlow implements Listener {
             else glowFor.put(viewer.getUniqueId(), Collections.unmodifiableSet(now));
             Set<Integer> changed = new HashSet<Integer>(now);
             if (before != null) { changed.removeAll(before); Set<Integer> gone = new HashSet<Integer>(before); gone.removeAll(now); changed.addAll(gone); }
-            // Раз в 5 секунд - всем подряд (на случай, если клиент что-то пропустил).
-            if (bots.now() % 100 < 20) changed.addAll(now);
+            // Раз в 2 секунды - всем подряд (на случай, если клиент что-то пропустил).
+            if (++tick % 2 == 0) changed.addAll(now);
             if (!changed.isEmpty()) resend(viewer.getUniqueId(), changed);
         }
     }

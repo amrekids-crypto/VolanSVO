@@ -5632,14 +5632,7 @@ public final class Bot {
         int s = WarKit.slot(p, "recon_scanner");
         if (s >= 0 && now >= scanUntil && gearReady("recon_scanner", now) && !seen && (calmGoal() || goal == Goal.HUNT || goal == Goal.CENTER)
                 && freshestContact(now, 20 * 45) == null && hooks.alivePlayers().size() > 1) {
-            if (hold(p, s, now) && now >= handReadyAt) {
-                BotNms.useItem(p, false);
-                p.swingMainHand();
-                scanUntil = now + 20 * 60;
-                nextScanRead = now + 30;
-                gearCd.put("recon_scanner", now + 20 * 90);
-                note(name + " включил сканер: никого не видно уже давно");
-            }
+            startGear(p, now, "recon_scanner", null, "никого не видно уже давно");
             return;
         }
         if (WarKit.slot(p, "camo_cloak") >= 0 && gearReady("camo_cloak", now) && !seen && now - lastHurt > 20 * 3 && BotNms.onGround(p)
@@ -5801,6 +5794,7 @@ public final class Bot {
         switch (gearUse) {
             case "repair_kit": return repairStep(p, now);
             case "camo_cloak": return camoStep(p, now);
+            case "recon_scanner": return scanStep(p, now);
             case "maxim": if (gearStage >= 3) return maximStep(p, now); // поставили - садимся
             default: return placeStep(p, now);
         }
@@ -5825,6 +5819,20 @@ public final class Bot {
         if (look != null) motor.turn(p, yawTo(p, look), pitchTo(p, look), Math.min(skill.turnSpeed, 8f));
         if (now >= gearSince + 20 * 5 - 2 || now + 1 >= gearUntil) { endGear(p, now, "подлатал броню, износ " + (int) (armorWear(p) * 100) + "%", 20 * 60); return false; }
         return true;
+    }
+
+    /** Сканер: взять в руку и нажать ПКМ, 60 с он показывает расстояние до ближайшего. */
+    private boolean scanStep(Player p, int now) {
+        int s = WarKit.slot(p, "recon_scanner");
+        if (s < 0) { endGear(p, now, "нет", 20 * 30); return false; }
+        motor.stop(p);
+        if (!hold(p, s, now) || now < handReadyAt || !"recon_scanner".equals(WarKit.id(p.getInventory().getItemInMainHand()))) return true;
+        BotNms.useItem(p, false);
+        p.swingMainHand();
+        scanUntil = now + 20 * 60;
+        nextScanRead = now + 30;
+        endGear(p, now, "включил", 20 * 90);
+        return false;
     }
 
     private boolean camoStep(Player p, int now) {
