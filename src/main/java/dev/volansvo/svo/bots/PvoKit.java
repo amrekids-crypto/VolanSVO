@@ -88,6 +88,22 @@ final class PvoKit {
         return runtime() != null;
     }
 
+    private static Boolean allySafe;
+
+    /** В MilitaryCraft стоит патч AllyGuard: турель не бьёт тех, у кого тот же svoteam, что у хозяина. */
+    static boolean allySafe() {
+        if (allySafe != null) return allySafe;
+        Object r = runtime();
+        if (r == null) return false;
+        try {
+            Class.forName("me.bibo.militarycraft.weapons.antiair.combat.AllyGuard", false, r.getClass().getClassLoader());
+            allySafe = true;
+        } catch (Throwable e) {
+            allySafe = false;
+        }
+        return allySafe;
+    }
+
     private static Object call(Object o, String name, Object... args) {
         if (o == null) return null;
         try {
@@ -135,6 +151,25 @@ final class PvoKit {
     static boolean svoMode(Object t) {
         Object o = call(t, "mode");
         return o instanceof Enum && ((Enum<?>) o).name().equals("SVO");
+    }
+
+    /**
+     * Опасные для p турели в радиусе r: чужие, рабочие, с топливом. Союзные опасны, только если
+     * в MilitaryCraft нет патча AllyGuard. Точка - центр основания.
+     */
+    static java.util.List<Location> hostile(Player p, double r, java.util.function.Predicate<UUID> ally) {
+        java.util.List<Location> out = new java.util.ArrayList<Location>();
+        Location me = p.getLocation();
+        boolean safe = allySafe();
+        for (Object t : all()) {
+            UUID o = owner(t);
+            if (o == null || o.equals(p.getUniqueId()) || safe && ally.test(o) || !active(t)) continue;
+            if (fuelCount(t) <= 0 && burnTime(t) <= 0) continue; // пустая молчит
+            Location a = anchor(t);
+            if (a == null || !me.getWorld().equals(a.getWorld()) || a.distanceSquared(me) > r * r) continue;
+            out.add(new Location(a.getWorld(), a.getBlockX() + 0.5, a.getBlockY(), a.getBlockZ() + 0.5));
+        }
+        return out;
     }
 
     /** Ближайшая своя турель в радиусе r (или null). */

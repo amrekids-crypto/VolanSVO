@@ -363,6 +363,11 @@ public final class Bot {
                 coverFrom = turret;
                 coverUntil = now + 100;
                 markDanger(turret, 100, now);
+                // Выучил на своей шкуре: теперь эту турель помнит и обходит.
+                if (seenTurret(turret) == null) {
+                    pvoSeen.add(new double[]{turret.getX(), turret.getY(), turret.getZ(), now + 20 * 90});
+                    note(name + " попал под чужую ПВО у " + turret.getBlockX() + "," + turret.getBlockY() + "," + turret.getBlockZ());
+                }
                 return;
             }
             if (src == null) {
@@ -577,6 +582,8 @@ public final class Bot {
         fightLockUntil = 0;
         chuteSwapSlot = -1;
         coverFrom = null;
+        pvoAlarm = null;
+        pvoCoverWanted = false;
         dodgeFrom = null;
         dodgePoint = null;
         ladderUntil = -1;
@@ -857,11 +864,12 @@ public final class Bot {
         boolean bossHere = boss != null && boss.getWorld().equals(p.getWorld());
         for (int i = dangerSpots.size() - 1; i >= 0; i--) if (now > dangerSpots.get(i)[2]) dangerSpots.remove(i);
         for (int i = ownMines.size() - 1; i >= 0; i--) if (now > ownMines.get(i)[2]) ownMines.remove(i);
-        double[] avoid = new double[(dangerSpots.size() + ownMines.size() + (bossHere ? 1 : 0)) * 3];
+        double[] avoid = new double[(dangerSpots.size() + ownMines.size() + pvoSeen.size() + (bossHere ? 1 : 0)) * 3];
         int ai = 0;
         if (bossHere) { avoid[ai++] = boss.getLocation().getX(); avoid[ai++] = boss.getLocation().getZ(); avoid[ai++] = 24; }
         for (double[] d : dangerSpots) { avoid[ai++] = d[0]; avoid[ai++] = d[1]; avoid[ai++] = 9; }
         for (double[] d : ownMines) { avoid[ai++] = d[0]; avoid[ai++] = d[1]; avoid[ai++] = 2.2; } // свои мины не топчем
+        for (double[] d : pvoSeen) { avoid[ai++] = d[0]; avoid[ai++] = d[2]; avoid[ai++] = 30; } // чужую ПВО обходим
         nav.setAvoid(avoid);
         nav.threatCost = threatCost(now);
         if (now >= nextEquip) {
@@ -871,6 +879,7 @@ public final class Bot {
         try {
             maybeCraft(p, now);
             maybePvo(p, now);
+            lookForTurrets(p, now);
             maybeGlanceMap(p, now);
         } catch (Throwable t) { mgr.warn("craft/map " + name, t); }
         watchdog(p, now);
@@ -1223,7 +1232,9 @@ public final class Bot {
                 dodgeThreat0 = droneThreat.clone();
             }
             dodgeSeen = now;
-            if (now - dodgeSince > 20 * 12 && now - lastHurt > 20 * 5) {
+            boolean turretThreat = coverFrom != null && now < coverUntil && coverFrom.getWorld().equals(droneThreat.getWorld())
+                && coverFrom.distanceSquared(droneThreat) < 4;
+            if (now - dodgeSince > 20 * 12 && now - lastHurt > 20 * 5 && !turretThreat) {
                 ignoreThreatAt = droneThreat.clone();
                 ignoreThreatUntil = now + 20 * 40;
                 note(name + " дрон висит у " + droneThreat.getBlockX() + "," + droneThreat.getBlockY() + "," + droneThreat.getBlockZ()
@@ -1824,10 +1835,18 @@ public final class Bot {
                 }
                 Location safe = dodgePoint;
                 // Бьёт ПВО, а мы ещё на виду - ставим стенку из блоков между нами.
-                if (coverFrom != null && now < coverUntil && now - lastHurt < 15 && now >= nextCoverWall
+                if (coverFrom != null && now < coverUntil && (now - lastHurt < 15 || pvoCoverWanted) && now >= nextCoverWall
                         && Builder.blockCount(p) >= 2 && turretSees(coverFrom, p)) {
                     nextCoverWall = now + 40;
-                    if (builder.cover(p, coverFrom)) { motor.stop(p); return; }
+                    if (builder.cover(p, coverFrom)) {
+                        // Стенка стоит - отходим прямо от турели: так она всё время между нами.
+                        if (pvoCoverWanted || now - lastHurt < 15) note(name + " стенка от ПВО готова, отхожу за ней");
+                        pvoCoverWanted = false;
+                        Location sh = shadowPoint(p, coverFrom);
+                        if (sh != null) { dodgePoint = sh; dodgeFrom = droneThreat; }
+                        motor.stop(p);
+                        return;
+                    }
                 }
                 nav.setGoal(safe, 1);
                 m = nav.tick(p, now);
@@ -5083,7 +5102,7 @@ public final class Bot {
         return best;
     }
 
-    /** Союзник ближе r: ПВО бьёт всех, кроме хозяина, - рядом со своими её не ставят. */
+    /** Союзник ближе r. Старая ПВО бьёт всех, кроме хозяина, поэтому без патча AllyGuard рядом со своими её не ставят. */
     private boolean allyNear(Player p, double r) {
         for (Player o : p.getWorld().getPlayers()) {
             if (o == p || o.getGameMode() != GameMode.SURVIVAL || !hooks.sameTeam(id, o.getUniqueId())) continue;
@@ -5093,7 +5112,7 @@ public final class Bot {
     }
 
     private boolean startPvoPlace(Player p, int now, int slot, Location toward, String why) {
-        if (allyNear(p, 35) && !"по команде".equals(why)) { nextPvo = now + 20 * 10; return false; }
+        if (!PvoKit.allySafe() && allyNear(p, 35) && !"по команде".equals(why)) { nextPvo = now + 20 * 10; return false; }
         Block g = pvoSpot(p, toward);
         if (g == null) { nextPvo = now + 20 * 10; return false; }
         pvoSlot = slot;
@@ -6123,6 +6142,7 @@ public final class Bot {
             if (!w.isChunkLoaded(c[0] >> 4, c[2] >> 4)) continue;
             if (!insideBorder(w, c[0], c[2], margin)) continue;
             if (nearWarden(c[0], c[2], 26)) continue;
+            if (inPvoZone(c[0] + 0.5, c[2] + 0.5, 30) && !finale()) continue; // под чужой ПВО не лутаем
             Material t = w.getBlockAt(c[0], c[1], c[2]).getType();
             if (t != Material.CHEST && t != Material.TRAPPED_CHEST && t != Material.BARREL) { searched.add(key(c)); continue; }
             double score = Math.sqrt(d2) + Math.abs(dy) * 2.5;
@@ -6216,6 +6236,7 @@ public final class Bot {
             double d = il.distance(me);
             // Не лезем за предметом, который лежит у врага под ногами.
             if (enemy.getWorld().equals(il.getWorld()) && il.distance(enemy) < 2 && d > 3) continue;
+            if (d > 3 && inPvoZone(il.getX(), il.getZ(), 28)) continue; // лежит под чужой ПВО
             double score = v / (1 + d);
             if (score > bestScore) { bestScore = score; best = it; }
         }
@@ -6691,8 +6712,10 @@ public final class Bot {
         if (now >= nextTurretScan) {
             nextTurretScan = now + 40;
             turrets.clear();
+            // Свою и (с патчем AllyGuard) союзную турель не боимся: она по нам не стреляет.
+            if (PvoKit.available()) turrets.addAll(PvoKit.hostile(p, 70, o -> hooks.sameTeam(id, o)));
             java.util.Set<String> ids = new java.util.HashSet<String>();
-            for (Entity e : p.getNearbyEntities(70, 40, 70)) {
+            if (!PvoKit.available()) for (Entity e : p.getNearbyEntities(70, 40, 70)) {
                 for (org.bukkit.NamespacedKey k : e.getPersistentDataContainer().getKeys()) {
                     if (!k.getKey().equals("turret_id") || !k.getNamespace().equals("antiaircraft")) continue;
                     String tid = String.valueOf(e.getPersistentDataContainer().get(k, org.bukkit.persistence.PersistentDataType.STRING));
@@ -6708,6 +6731,113 @@ public final class Bot {
             if (d < bd && turretSees(t, p)) { bd = d; best = t; }
         }
         return best;
+    }
+
+    /** Замеченные чужие ПВО: x, y, z, до какого тика помним. */
+    private final List<double[]> pvoSeen = new ArrayList<double[]>();
+    /** Проглядел турель: ключ блока -> до какого тика не присматривается к ней снова. */
+    private final Map<Long, Integer> pvoMissed = new HashMap<Long, Integer>();
+    private int nextPvoLook, pvoAlarmAt;
+    private Location pvoAlarm;
+    /** Решил прикрыться стенкой ещё до первого попадания. */
+    private boolean pvoCoverWanted;
+
+    private static long locKey(Location l) {
+        return ((long) l.getBlockX() & 0x3FFFFFF) << 38 | ((long) l.getBlockZ() & 0x3FFFFFF) << 12 | (l.getBlockY() & 0xFFF);
+    }
+
+    private double[] seenTurret(Location t) {
+        for (double[] s : pvoSeen) if (Math.abs(s[0] - t.getX()) < 1 && Math.abs(s[1] - t.getY()) < 1 && Math.abs(s[2] - t.getZ()) < 1) return s;
+        return null;
+    }
+
+    /** Точка (x,z) в радиусе r от замеченной чужой ПВО. */
+    private boolean inPvoZone(double x, double z, double r) {
+        for (double[] s : pvoSeen) if ((s[0] - x) * (s[0] - x) + (s[2] - z) * (s[2] - z) < r * r) return true;
+        return false;
+    }
+
+    /**
+     * Как живой игрок: увидел чужую ПВО - запомнил и обходит её радиус. Замечает не всегда:
+     * издалека, затылком к ней и по беспечности бывает, что проглядит и вылезет под огонь.
+     * Оказался в зоне обстрела на виду - не сразу, а с задержкой реакции прячется или убегает.
+     */
+    private void lookForTurrets(Player p, int now) {
+        if (pvoAlarm != null && now >= pvoAlarmAt) {
+            Location t = pvoAlarm;
+            pvoAlarm = null;
+            double d = t.getWorld().equals(p.getWorld()) ? t.distance(p.getLocation()) : 99;
+            if (d < 32 && turretSees(t, p)) {
+                boolean fresh = coverFrom == null || now >= coverUntil;
+                coverFrom = t;
+                coverUntil = now + 100;
+                if (fresh) {
+                    // Стенка спасает вблизи, где пули ложатся кучно; у края радиуса проще убежать.
+                    pvoCoverWanted = Builder.blockCount(p) >= 2
+                        && rnd.nextDouble() < 0.35 + persona.caution * 0.4 + persona.decisiveness * 0.15 - Math.max(0, d - 18) * 0.04;
+                    note(name + " под чужой ПВО (" + (int) d + " бл): " + (pvoCoverWanted ? "ставлю стенку" : "убегаю"));
+                }
+                markDanger(t, 100, now);
+            }
+        }
+        if (now < nextPvoLook) return;
+        nextPvoLook = now + 12 + rnd.nextInt(10);
+        for (int i = pvoSeen.size() - 1; i >= 0; i--) if (pvoSeen.get(i)[3] < now) pvoSeen.remove(i);
+        pvoMissed.values().removeIf(v -> v < now);
+        if (!PvoKit.available()) return;
+        Location me = p.getLocation();
+        List<Location> hostile = PvoKit.hostile(p, 56, o -> hooks.sameTeam(id, o));
+        // Замеченная турель пропала (сломали, кончилось топливо) - забываем, раз мы рядом и видим это место.
+        for (int i = pvoSeen.size() - 1; i >= 0; i--) {
+            double[] s = pvoSeen.get(i);
+            if ((s[0] - me.getX()) * (s[0] - me.getX()) + (s[2] - me.getZ()) * (s[2] - me.getZ()) > 50 * 50) continue;
+            boolean still = false;
+            for (Location t : hostile) if (Math.abs(s[0] - t.getX()) < 1 && Math.abs(s[2] - t.getZ()) < 1) { still = true; break; }
+            if (!still) pvoSeen.remove(i);
+        }
+        Vector look = me.getDirection().setY(0);
+        for (Location t : hostile) {
+            double[] known = seenTurret(t);
+            if (known != null) { known[3] = now + 20 * 90; continue; }
+            long k = locKey(t);
+            Integer miss = pvoMissed.get(k);
+            if (miss != null && now < miss) continue;
+            if (!turretSees(t, p)) continue; // не видно - не знаем
+            double d = t.distance(me);
+            Vector to = t.toVector().subtract(me.toVector()).setY(0);
+            boolean ahead = look.lengthSquared() > 0.01 && to.lengthSquared() > 0.01
+                && look.normalize().dot(to.normalize()) > 0.4;
+            double ch = 0.3 + persona.caution * 0.35 + (ahead ? 0.25 : 0) - Math.max(0, d - 32) * 0.012;
+            if (rnd.nextDouble() < ch) {
+                pvoSeen.add(new double[]{t.getX(), t.getY(), t.getZ(), now + 20 * 90});
+                note(name + " заметил чужую ПВО у " + t.getBlockX() + "," + t.getBlockY() + "," + t.getBlockZ() + " (" + (int) d + " бл)");
+                if (rnd.nextDouble() < 0.4) mgr.teamSay(p, BotChatter.Topic.T_DODGE, 0.5);
+            } else {
+                pvoMissed.put(k, now + 20 * (5 + rnd.nextInt(10))); // проглядел, взглянет позже
+            }
+        }
+        if (pvoAlarm != null) return;
+        for (double[] s : pvoSeen) {
+            Location t = new Location(p.getWorld(), s[0], s[1], s[2]);
+            if (t.distanceSquared(me) < 31 * 31 && turretSees(t, p)) {
+                pvoAlarm = t;
+                pvoAlarmAt = now + 3 + rnd.nextInt(8) + (int) ((1 - persona.decisiveness) * 10);
+                return;
+            }
+        }
+    }
+
+    /** Куда отходить из-за стенки: прямо от турели, в тени укрытия, за её радиус. */
+    private Location shadowPoint(Player p, Location turret) {
+        Location l = p.getLocation();
+        Vector away = l.toVector().subtract(turret.toVector()).setY(0);
+        if (away.lengthSquared() < 0.01) return null;
+        double run = Math.max(6, 36 - Math.sqrt(away.lengthSquared()));
+        away.normalize().rotateAroundY((rnd.nextDouble() - 0.5) * 0.3).multiply(run);
+        Location t = l.clone().add(away);
+        if (!insideBorder(p.getWorld(), t.getX(), t.getZ(), 8)) return null;
+        t.setY(nearY(p.getWorld(), t.getBlockX(), t.getBlockZ(), l.getBlockY()));
+        return t;
     }
 
     private static boolean turretSees(Location t, Player p) {
