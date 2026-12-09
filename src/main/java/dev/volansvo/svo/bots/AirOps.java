@@ -290,7 +290,7 @@ final class AirOps {
             }
         }
 
-        Player far = knownEnemy.apply(320.0);
+        Player far = knownEnemy.apply(400.0);
         if (far == null) return;
         double fd = far.getLocation().distance(p.getLocation());
         // 2. БПЛА: цель в 30..220 блоках.
@@ -300,7 +300,7 @@ final class AirOps {
         Collections.shuffle(order, rnd);
         for (String k : order) {
             if (banned(k, now)) continue;
-            double min = UAV.equals(k) ? 30 : JET.equals(k) ? 70 : 35, max = UAV.equals(k) ? 220 : JET.equals(k) ? 320 : 170;
+            double min = UAV.equals(k) ? 30 : JET.equals(k) ? 50 : 35, max = UAV.equals(k) ? 220 : JET.equals(k) ? 400 : 170;
             if (fd < min || fd > max) continue;
             // Своя машина на земле рядом - садимся (летать любят не все).
             Entity hb = emptyVehicle(p, k, 28);
@@ -430,8 +430,10 @@ final class AirOps {
         Vector toward = far != null ? far.getLocation().toVector().subtract(me.toVector()).setY(0) : me.getDirection().setY(0);
         if (toward.lengthSquared() < 1e-6) toward = new Vector(1, 0, 0);
         toward.normalize();
-        int budget = 70;
-        for (int r = 10; r <= 70 && budget > 0; r += 10) {
+        boolean jet = JET.equals(kind);
+        // Су-30 нужна длинная полоса: в городе её ищем дальше и тщательнее.
+        int budget = jet ? 160 : 70, rMax = jet ? 130 : 70;
+        for (int r = 10; r <= rMax && budget > 0; r += 10) {
             int steps = Math.max(8, r / 3);
             for (int i = 0; i < steps && budget > 0; i++) {
                 double a = Math.PI * 2 * i / steps + rnd.nextDouble() * 0.3;
@@ -447,8 +449,8 @@ final class AirOps {
                 budget--;
                 Vector ok = null;
                 if (JET.equals(kind)) {
-                    for (int k = 0; k < 8 && ok == null; k++) {
-                        Vector d = toward.clone().rotateAroundY(Math.toRadians(45 * ((k + 1) / 2) * (k % 2 == 0 ? 1 : -1)));
+                    for (int k = 0; k < 16 && ok == null; k++) {
+                        Vector d = toward.clone().rotateAroundY(Math.toRadians(22.5 * ((k + 1) / 2) * (k % 2 == 0 ? 1 : -1)));
                         if (runway(w, g, d)) ok = d;
                     }
                 } else if (ARTY.equals(kind)) {
@@ -490,7 +492,8 @@ final class AirOps {
         int gy = ground.getY();
         for (double s = 0; s <= 40; s += 1.5) {
             int x = (int) Math.floor(ground.getX() + 0.5 + d.getX() * s), z = (int) Math.floor(ground.getZ() + 0.5 + d.getZ() * s);
-            for (double side = -5; side <= 5.01; side += 2.5) { // крылья широкие: коридор 10 блоков
+            double half = s < 16 ? 5 : 3; // крылья широкие: на разбеге коридор 10 блоков, дальше он уже в воздухе
+            for (double side = -half; side <= half + 0.01; side += half / 2) {
                 int sx = (int) Math.floor(x + 0.5 - d.getZ() * side), sz = (int) Math.floor(z + 0.5 + d.getX() * side);
                 for (int y = gy + 1; y <= gy + 4 + (int) (s / 8); y++) {
                     if (!w.getBlockAt(sx, y, sz).isPassable()) return false;

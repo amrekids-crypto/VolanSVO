@@ -816,6 +816,7 @@ public final class Bot {
         if ((now & 1) == 0) {
             try { if (shootDownRockets(p, now)) return; } catch (Throwable t) { mgr.warn("rocket " + name, t); }
         }
+        try { if (antiAir(p, now)) return; } catch (Throwable t) { mgr.warn("antiair " + name, t); }
 
         if ((now + thinkPhase) % mgr.thinkEvery() == 0) {
             try { think(p, now); } catch (Throwable t) { mgr.warn("think " + name, t); }
@@ -5204,6 +5205,69 @@ public final class Bot {
     }
 
     private int nextAirScan, airWarnAt = -1000;
+    private final java.util.Map<UUID, Integer> shipOver = new java.util.HashMap<UUID, Integer>();
+    private final java.util.Map<UUID, double[]> uavPrev = new java.util.HashMap<UUID, double[]>();
+    private int uavShootUntil = -1, uavShootBan = -1, nextUavHit, uavSaidAt = -1000;
+    private UUID uavShootId;
+
+    /**
+     * Сбить вражеский БПЛА или дирижабль. Урон пилоту MilitaryCraft переводит в урон машине,
+     * поэтому бьём по пилоту: БПЛА в паре шагов - ударом (как ракету), на виду до 50 блоков -
+     * из ствола с упреждением. Стреляем не дольше 5 с подряд, потом снова прячемся (6 с).
+     */
+    private boolean antiAir(Player p, int now) {
+        if (air.active() || p.isInsideVehicle()) return false;
+        Location eye = p.getEyeLocation();
+        World w = p.getWorld();
+        Player best = null;
+        String bk = null;
+        double bd = 1e9;
+        for (Player o : w.getPlayers()) {
+            if (o == p || !o.isInsideVehicle() || hooks.sameTeam(id, o.getUniqueId())) continue;
+            String k = AirOps.kindOf(AirOps.seatId(o));
+            if (!AirOps.UAV.equals(k) && !AirOps.SHIP.equals(k)) continue;
+            double d = o.getLocation().distance(eye);
+            if (d > (AirOps.UAV.equals(k) ? 50 : 45) || d >= bd) continue;
+            best = o; bk = k; bd = d;
+        }
+        if (best == null) { if (!uavPrev.isEmpty()) uavPrev.clear(); uavShootUntil = -1; return false; }
+        Location ol = best.getLocation();
+        double[] pr = uavPrev.get(best.getUniqueId());
+        uavPrev.put(best.getUniqueId(), new double[]{ol.getX(), ol.getY(), ol.getZ(), now});
+        Vector v = pr == null || now - pr[3] < 1 || now - pr[3] > 10 ? new Vector()
+            : new Vector((ol.getX() - pr[0]) / (now - pr[3]), (ol.getY() - pr[1]) / (now - pr[3]), (ol.getZ() - pr[2]) / (now - pr[3]));
+        boolean uav = AirOps.UAV.equals(bk);
+        // Вплотную: удар рукой/мечом, реакция как у человека (дрон уже в паре шагов).
+        if (uav && bd < 4.2) {
+            if (now < nextUavHit) return false;
+            Location t = ol.clone().add(v);
+            motor.aim(p, Motor.yawTo(t.getX() - eye.getX(), t.getZ() - eye.getZ()),
+                Motor.pitchTo(t.getX() - eye.getX(), t.getY() + 0.5 - eye.getY(), t.getZ() - eye.getZ()), 40f);
+            BotNms.attack(p, best);
+            nextUavHit = now + 4;
+            note(name + " бьёт БПЛА вплотную");
+            return true;
+        }
+        if (now < uavShootBan || !hasGun(p) || !p.hasLineOfSight(best)) { if (uavShootUntil > 0 && now >= uavShootUntil) uavShootUntil = -1; return false; }
+        if (uav && bd < 7) return false; // поздно целиться - пусть уходит в укрытие
+        if (!best.getUniqueId().equals(uavShootId) || uavShootUntil < 0) {
+            uavShootId = best.getUniqueId();
+            uavShootUntil = now + 20 * 5;
+        }
+        if (now >= uavShootUntil) { uavShootBan = now + 20 * 6; uavShootUntil = -1; return false; }
+        int gun = findGun(p);
+        if (gun < 0) return false;
+        if (!hold(p, gun, now)) return true;
+        // Луч ствола мгновенный, упреждение только на реакцию (2 тика).
+        Location t = ol.clone().add(v.clone().multiply(2)).add(0, uav ? 0.4 : 1.0, 0);
+        motor.stop(p);
+        if (!motor.aim(p, Motor.yawTo(t.getX() - eye.getX(), t.getZ() - eye.getZ()),
+                Motor.pitchTo(t.getX() - eye.getX(), t.getY() - eye.getY(), t.getZ() - eye.getZ()), 14f)) return true;
+        fireGun(p, now, t);
+        if (now - uavSaidAt > 20 * 8) { uavSaidAt = now; note(name + " стреляет по " + (uav ? "БПЛА" : "дирижаблю") + " (" + (int) bd + " бл.)"); }
+        return true;
+    }
+
     private final java.util.Map<UUID, double[]> airPrev = new java.util.HashMap<UUID, double[]>();
     private Location airThreatAt;
 
@@ -5233,12 +5297,20 @@ public final class Bot {
             Vector v = new Vector((ol.getX() - pr[0]) / dt, (ol.getY() - pr[1]) / dt, (ol.getZ() - pr[2]) / dt);
             Vector to = me.toVector().subtract(ol.toVector());
             double closing = v.lengthSquared() < 1e-4 || to.lengthSquared() < 1e-4 ? 0 : v.clone().normalize().dot(to.clone().normalize());
-            if (AirOps.UAV.equals(k) && d < 110 && (closing > 0.8 || d < 14)) {
-                threat = ol; ticks = 50; why = "БПЛА летит на меня";
+            if (AirOps.UAV.equals(k) && d < 180 && (closing > 0.7 || d < 20)) {
+                // Со стволом и на виду его сбивают (antiAir), в укрытие только если не выходит.
+                if (now < uavShootUntil && d > 6) continue;
+                threat = ol; ticks = (int) Math.min(90, 30 + d / 1.5); why = "БПЛА летит на меня";
             } else if (AirOps.JET.equals(k) && d < 170 && closing > 0.9 && v.getY() < -0.2) {
                 threat = me.clone(); ticks = 70; why = "Су-30 пикирует на меня";
             } else if (AirOps.SHIP.equals(k) && Math.hypot(to.getX(), to.getZ()) < 22 && ol.getY() > me.getY() + 5) {
-                threat = new Location(w, ol.getX(), me.getY(), ol.getZ()); ticks = 60; why = "дирижабль над головой";
+                // Дирижабль висит над нами давно: дальше бежим только от бомб (их ловим ниже),
+                // а со стволом его сбиваем (antiAir), иначе бот бегал от него минуту.
+                Integer first = shipOver.get(o.getUniqueId());
+                if (first == null || now - first > 20 * 60) { first = now; shipOver.put(o.getUniqueId(), now); }
+                if (now - first < 20 * 12 && !(hasGun(p) && p.hasLineOfSight(o))) {
+                    threat = new Location(w, ol.getX(), me.getY(), ol.getZ()); ticks = 40; why = "дирижабль над головой";
+                }
             }
             if (threat != null) break;
         }
