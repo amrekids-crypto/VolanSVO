@@ -36,6 +36,12 @@ public final class VolanHooks {
         return plugin.getWorldManager().getGameWorld();
     }
 
+    /** Игрок сейчас в мире идущей игры (участник или зритель). */
+    public boolean inGameWorld(Player p) {
+        World w = gameWorld();
+        return w != null && p.getWorld().equals(w);
+    }
+
     public boolean inGame(UUID uid) {
         return plugin.getGameManager().isPlayerInGame(uid);
     }
@@ -69,6 +75,27 @@ public final class VolanHooks {
 
     public int remainingTicks() {
         return plugin.getGameManager().getCurrentTick();
+    }
+
+    /** Следующая зона с миникарты {центр x, центр z, размер} или null (стадий нет). */
+    public double[] nextZone() {
+        try {
+            dev.volansvo.svo.managers.ZoneManager.Stage st = plugin.getZoneManager().next(plugin.getGameManager().getCurrentTick());
+            return st == null ? null : new double[]{st.cx, st.cz, st.size};
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** Через сколько секунд точку накроет зона (по видимой на карте стадии); -1 - стадий нет. */
+    public double zoneEtaAt(double x, double z) {
+        try {
+            dev.volansvo.svo.managers.ZoneManager zm = plugin.getZoneManager();
+            if (!zm.isActive()) return -1;
+            return zm.secondsUntilOutside(x, z, plugin.getGameManager().getCurrentTick());
+        } catch (Throwable t) {
+            return -1;
+        }
     }
 
     /** Расписание сужений зоны (см. GameManager.zoneSchedule), пусто - нет игры. */

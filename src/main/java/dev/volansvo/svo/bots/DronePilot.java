@@ -198,12 +198,24 @@ final class DronePilot {
         double ny = pos.getY() + Math.max(-1.0, Math.min(1.0, hoverY - pos.getY()));
         if (blocked(w, nx, ny, nz)) { nx = pos.getX(); nz = pos.getZ(); ny = pos.getY() + 1.0; } // стена впереди - вверх
         BotNms.moveTo(p, nx, ny, nz, Motor.yawTo(dx, dz), 89f);
-        if (flat < 0.9 && now >= nextDrop && Math.abs(pos.getY() - hoverY) < 3 && !teammateNear(t, 6)) {
+        // Под целью вода: бомба в воде не рвётся (тонет). Ждём, пока выйдет на берег.
+        boolean wet = wetBelow(w, t);
+        if (wet && now % 20 == 0) { Player dry = nearestSeen(p, 140); if (dry != null && dry != target && !wetBelow(w, dry.getLocation())) target = dry; }
+        if (flat < 0.9 && now >= nextDrop && !wet && Math.abs(pos.getY() - hoverY) < 3 && !teammateNear(t, 6)) {
             BotNms.pressJump(p, true); // прыжок с зажатым приседом = сброс бомбы вниз
             drops++;
             nextDrop = now + 66; // кулдаун сброса 3 сек
         }
         prevTarget = target.getLocation();
+    }
+
+    /** Бомба упадёт в воду: верхний блок под точкой - жидкость (или цель сама в воде). */
+    static boolean wetBelow(World w, Location t) {
+        if (!w.isChunkLoaded(t.getBlockX() >> 4, t.getBlockZ() >> 4)) return false;
+        org.bukkit.block.Block top = w.getHighestBlockAt(t.getBlockX(), t.getBlockZ());
+        if (top.isLiquid() && top.getY() >= t.getBlockY() - 3) return true;
+        org.bukkit.block.Block feet = t.getBlock();
+        return feet.isLiquid() || feet.getRelative(org.bukkit.block.BlockFace.DOWN).isLiquid();
     }
 
     /** В точке (x,y,z) тело дрона упрётся в твёрдый блок (ноги или голова). */
@@ -243,6 +255,8 @@ final class DronePilot {
             double d = o.getLocation().distanceSquared(from);
             if (d >= bd || teammateNear(o.getLocation(), 8)) continue;
             if (d > 24 * 24 && !pilot.hasLineOfSight(o)) continue;
+            if (wetBelow(o.getWorld(), o.getLocation())) d += 60 * 60; // в воде бомба не рвётся: такой в последнюю очередь
+            if (d >= bd) continue;
             bd = d;
             best = o;
         }

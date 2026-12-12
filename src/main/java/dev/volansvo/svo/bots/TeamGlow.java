@@ -57,6 +57,8 @@ public final class TeamGlow implements Listener {
     private static java.lang.reflect.Constructor<ClientboundSetPlayerTeamPacket> packetCtor;
     /** зритель -> имя его отряда на табло ("" - без отряда). */
     private final Map<UUID, String> squadOf = new ConcurrentHashMap<UUID, String>();
+    /** Зрители в идущей игре: им ники чужих команд над головой не показываем. */
+    private final Set<UUID> hideTags = ConcurrentHashMap.newKeySet();
     private int tick;
 
     TeamGlow(VolanSVO plugin, BotManager bots, VolanHooks hooks) {
@@ -82,7 +84,7 @@ public final class TeamGlow implements Listener {
             ch.pipeline().addBefore("packet_handler", HANDLER, new ChannelOutboundHandlerAdapter() {
                 @Override
                 public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
-                    if (msg instanceof ClientboundSetPlayerTeamPacket) msg = squadColor((ClientboundSetPlayerTeamPacket) msg, squadOf.get(viewer));
+                    if (msg instanceof ClientboundSetPlayerTeamPacket) msg = squadColor((ClientboundSetPlayerTeamPacket) msg, squadOf.get(viewer), hideTags.contains(viewer));
                     Set<Integer> ids = glowFor.get(viewer);
                     if (ids != null && !ids.isEmpty() && msg instanceof Packet) {
                         msg = transform((Packet<?>) msg, ids);
@@ -137,23 +139,29 @@ public final class TeamGlow implements Listener {
     /**
      * Цвет отряда (зелёный: ник в табе и контур подсветки) виден только самому отряду.
      * Команды svosquad* на общем табло все зелёные, поэтому чужим отрядам цвет сбрасываем.
+     * hide: зритель в игре - у всех команд, кроме его отряда, ники над головой скрыты. Иначе
+     * игрока, которого чужой плагин перенёс в свою команду (SCore красит свечение через
+     * team_ЦВЕТ, табы и т.п.), видно по нику сквозь стены.
      */
-    private static Object squadColor(ClientboundSetPlayerTeamPacket pk, String mine) {
-        if (pk.getName() == null || !pk.getName().startsWith(SQUAD) || pk.getName().equals(mine)) return pk;
+    private static Object squadColor(ClientboundSetPlayerTeamPacket pk, String mine, boolean hide) {
+        if (pk.getName() == null || pk.getName().equals(mine)) return pk;
         Optional<ClientboundSetPlayerTeamPacket.Parameters> par = pk.getParameters();
-        if (par == null || !par.isPresent() || par.get().getColor() == ChatFormatting.RESET) return pk;
+        if (par == null || !par.isPresent()) return pk;
+        boolean recolor = pk.getName().startsWith(SQUAD) && par.get().getColor() != ChatFormatting.RESET;
+        boolean retag = hide && !Team.Visibility.NEVER.name.equals(par.get().getNametagVisibility());
+        if (!recolor && !retag) return pk;
         try {
             ClientboundSetPlayerTeamPacket.Parameters o = par.get();
             PlayerTeam t = new PlayerTeam(new Scoreboard(), pk.getName());
             t.setDisplayName(o.getDisplayName());
             t.setPlayerPrefix(o.getPlayerPrefix());
             t.setPlayerSuffix(o.getPlayerSuffix());
-            Team.Visibility v = Team.Visibility.byName(o.getNametagVisibility());
+            Team.Visibility v = retag ? Team.Visibility.NEVER : Team.Visibility.byName(o.getNametagVisibility());
             if (v != null) t.setNameTagVisibility(v);
             Team.CollisionRule c = Team.CollisionRule.byName(o.getCollisionRule());
             if (c != null) t.setCollisionRule(c);
             t.unpackOptions(o.getOptions());
-            t.setColor(ChatFormatting.RESET);
+            t.setColor(recolor ? ChatFormatting.RESET : o.getColor());
             if (packetCtor == null) {
                 packetCtor = ClientboundSetPlayerTeamPacket.class.getDeclaredConstructor(String.class, int.class, Optional.class, Collection.class);
                 packetCtor.setAccessible(true);
@@ -168,10 +176,15 @@ public final class TeamGlow implements Listener {
 
     /** Свой отряд зрителя поменялся: переслать ему параметры всех отрядов (цвет пересчитается в перехватчике). */
     private void resendSquads(Player viewer) {
-        net.minecraft.world.scores.Scoreboard sb = ((org.bukkit.craftbukkit.scoreboard.CraftScoreboard) Bukkit.getScoreboardManager().getMainScoreboard()).getHandle();
+        resendTeams(viewer, true);
+    }
+
+    /** Переслать параметры команд (squadsOnly - только отрядов), перехватчик перепишет цвет и ники. */
+    private void resendTeams(Player viewer, boolean squadsOnly) {
+        net.minecraft.world.scores.Scoreboard sb = ((org.bukkit.craftbukkit.scoreboard.CraftScoreboard) viewer.getScoreboard()).getHandle();
         ServerPlayer sp = ((CraftPlayer) viewer).getHandle();
         for (PlayerTeam t : sb.getPlayerTeams()) {
-            if (t.getName().startsWith(SQUAD)) sp.connection.send(ClientboundSetPlayerTeamPacket.createAddOrModifyPacket(t, false));
+            if (!squadsOnly || t.getName().startsWith(SQUAD)) sp.connection.send(ClientboundSetPlayerTeamPacket.createAddOrModifyPacket(t, false));
         }
     }
 
@@ -205,6 +218,14 @@ public final class TeamGlow implements Listener {
             }
         }
         boolean running = hooks.gameActive();
+        for (Player viewer : Bukkit.getOnlinePlayers()) {
+            if (BotNms.isBot(viewer)) continue;
+            boolean hide = running && hooks.inGameWorld(viewer);
+            boolean was = hide ? !hideTags.add(viewer.getUniqueId()) : hideTags.remove(viewer.getUniqueId());
+            if (was != hide) {
+                try { resendTeams(viewer, false); } catch (Throwable e) { plugin.getLogger().warning("[Подсветка] ники: " + e); }
+            }
+        }
         if (!running) {
             if (!glowFor.isEmpty()) {
                 Map<UUID, Set<Integer>> old = new HashMap<UUID, Set<Integer>>(glowFor);

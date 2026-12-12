@@ -1163,7 +1163,7 @@ final class AirOps {
                 int x = artyAim.getBlockX() + rnd.nextInt(3) - 1, z = artyAim.getBlockZ() + rnd.nextInt(3) - 1;
                 boolean ok = p.performCommand("shoot " + x + " " + z);
                 log.accept(name + " артиллерия: залп по " + x + "," + z + (ok ? "" : " (не вышло)"));
-                if (ok) mgr.teamSay(p, BotChatter.Topic.T_CALLOUT, 0.3);
+                if (ok) mgr.teamSay(p, BotChatter.Topic.T_CALLOUT, 0.1);
             }
             aimStage = 1;
             aimAt = now + 10 + rnd.nextInt(15);

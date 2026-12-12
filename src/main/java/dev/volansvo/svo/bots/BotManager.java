@@ -10,6 +10,7 @@ import dev.volansvo.svo.bots.nav.Trails;
 import dev.volansvo.svo.bots.nms.BotNms;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
+import org.bukkit.util.Vector;
 import org.bukkit.World;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -207,6 +208,7 @@ public final class BotManager implements Listener {
             // плагин прав или OP, у ботов их нет): огнемёт, калаш и дроны в руках бота молчали.
             p.addAttachment(plugin, "ei.item.*", true);
             p.addAttachment(plugin, "executableitems.item.*", true);
+            p.addAttachment(plugin, "allahrift.use", true);
             bots.put(uid, new Bot(this, hooks, skill, uid, name));
             return p;
         } catch (Throwable t) {
@@ -532,7 +534,7 @@ public final class BotManager implements Listener {
             mate.onCallout(enemy, at, now);
         }
         Integer last = lastCalloutChat.get(team);
-        if (last != null && now - last < 20 * 12) return;
+        if (last != null && now - last < 20 * 36) return; // втрое реже, чем было (раз в 12 с)
         if (!skill.chat || rnd.nextDouble() > 0.45 || !fp.getWorld().equals(at.getWorld())) return;
         lastCalloutChat.put(team, now);
         // Доклады повторяются весь матч (не через pickFrom: тот не повторяет фразы до конца игры).
@@ -743,9 +745,11 @@ public final class BotManager implements Listener {
         }
         // Пилота MilitaryCraft (БПЛА, Су-30, дирижабль) плагин сам бережёт от своих же взрывов и
         // от удара при катапультировании: такую отмену не трогаем, иначе бот гибнет от своего подрыва.
-        Bot pb = bots.get(victim.getUniqueId());
-        if (pb != null && pb.pilotImmune(tick)) return;
         LivingEntity attacker = (e instanceof EntityDamageByEntityEvent) ? source(((EntityDamageByEntityEvent) e).getDamager()) : null;
+        // Удар или выстрел другого игрока возвращаем и пилоту: иначе бот за штурвалом (и 3 с после)
+        // был бессмертным, если урон по ботам отменял чужой плагин.
+        Bot pb = bots.get(victim.getUniqueId());
+        if (pb != null && pb.pilotImmune(tick) && !(attacker instanceof Player && !attacker.equals(victim))) return;
         boolean victimBot = isBot(victim);
         boolean attackerBot = attacker instanceof Player && isBot((Player) attacker);
         if (!victimBot && !attackerBot) return;
@@ -761,6 +765,24 @@ public final class BotManager implements Listener {
             plugin.getLogger().info("[Боты] Урон по боту/от бота (" + e.getCause() + ", " + victim.getName()
                 + ") отменял другой плагин, урон возвращён.");
         }
+    }
+
+    private final Map<UUID, Integer> blockedNoteAt = new HashMap<UUID, Integer>();
+
+    /** Урон игрока по боту так и остался отменённым: пишем в журнал бота, кто и чем (для разбора «не добить»). */
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onBlockedHit(EntityDamageByEntityEvent e) {
+        if (!e.isCancelled() && e.getFinalDamage() > 0.01 || !(e.getEntity() instanceof Player)) return;
+        Bot b = bots.get(e.getEntity().getUniqueId());
+        LivingEntity a = source(e.getDamager());
+        if (b == null || !(a instanceof Player) || a.equals(e.getEntity())) return;
+        Integer last = blockedNoteAt.get(b.id);
+        if (last != null && tick - last < 100) return;
+        blockedNoteAt.put(b.id, tick);
+        Player v = (Player) e.getEntity();
+        b.note(b.name + ": урон от " + a.getName() + " не прошёл (" + (e.isCancelled() ? "событие отменено" : "урон 0")
+            + ", " + e.getCause() + ", hp=" + (int) v.getHealth() + ", gm=" + v.getGameMode() + ", поглощ=" + (int) v.getAbsorptionAmount()
+            + ", неуязв=" + v.getNoDamageTicks() + (v.isInsideVehicle() ? ", в технике" : "") + ")");
     }
 
     // ===================================================================== события
@@ -925,11 +947,18 @@ public final class BotManager implements Listener {
         if (it == null) return;
         boolean right = e.getAction() == Action.RIGHT_CLICK_AIR || e.getAction() == Action.RIGHT_CLICK_BLOCK;
         Items.Kind k = Items.kind(it, hooks);
-        if (right && (k == Items.Kind.GUN || k == Items.Kind.LAUNCHER || k == Items.Kind.SPRAYER)) { hear(e.getPlayer(), 56); return; }
+        if (right && (k == Items.Kind.GUN || k == Items.Kind.LAUNCHER || k == Items.Kind.SPRAYER)) {
+            hear(e.getPlayer(), 56);
+            shotAt(e.getPlayer(), k == Items.Kind.SPRAYER ? 9 : 80);
+            return;
+        }
         // Автоматы и дробовики ExecutableItems стреляют и с ПКМ, и с ЛКМ - их тоже слышно.
         if (k == Items.Kind.CUSTOM) {
             Items.Custom ct = Items.customType(it);
-            if (ct == Items.Custom.AUTO || ct == Items.Custom.SHOTGUN) hear(e.getPlayer(), 48);
+            if (ct == Items.Custom.AUTO || ct == Items.Custom.SHOTGUN) {
+                hear(e.getPlayer(), 48);
+                shotAt(e.getPlayer(), ct == Items.Custom.SHOTGUN ? 20 : 60);
+            }
         }
     }
 
@@ -937,6 +966,27 @@ public final class BotManager implements Listener {
     public void onBow(EntityShootBowEvent e) {
         if (bots.isEmpty() || !(e.getEntity() instanceof Player)) return;
         hear(e.getEntity(), 24);
+        if (e.getForce() > 0.5f) shotAt((Player) e.getEntity(), 45);
+    }
+
+    /**
+     * Выстрел: боты, мимо которых прошла линия огня (ствол смотрел почти на них), понимают,
+     * что стреляют по ним, даже если промахнулись.
+     */
+    private void shotAt(Player shooter, double range) {
+        if (!hooks.inGame(shooter.getUniqueId())) return;
+        Location eye = shooter.getEyeLocation();
+        Vector dir = eye.getDirection();
+        for (Bot b : bots.values()) {
+            Player p = b.player();
+            if (p == null || p.equals(shooter) || p.isDead() || !p.getWorld().equals(eye.getWorld())) continue;
+            Vector to = p.getLocation().add(0, 1.0, 0).toVector().subtract(eye.toVector());
+            double along = to.dot(dir);
+            if (along < 1.5 || along > range) continue;
+            double side = to.clone().subtract(dir.clone().multiply(along)).length();
+            if (side > 2.5 + along * 0.04) continue;
+            b.onShotAt(shooter, tick);
+        }
     }
 
     private void hear(LivingEntity source, double radius) {

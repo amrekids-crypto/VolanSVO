@@ -58,6 +58,23 @@ public final class BotCommand implements CommandExecutor {
                 sender.sendMessage(ChatColor.GREEN + "Искры - путь, белый столб - цель, огонь - где ищет врага, зелёное - позиция в бою.");
                 return true;
             }
+            case "mappng": {
+                // /asvobot mappng <игрок> - миникарта глазами игрока в plugins/VolanSVO/minimap.png (проверка слоя зоны)
+                org.bukkit.entity.Player who = args.length > 1 ? org.bukkit.Bukkit.getPlayerExact(args[1]) : null;
+                dev.volansvo.svo.maps.MapData md = plugin.getMapManager().getActiveMap();
+                org.bukkit.map.MapView v = md != null && md.hasMapId() ? org.bukkit.Bukkit.getMap(md.getMapId()) : null;
+                if (who == null || v == null) { sender.sendMessage(ChatColor.RED + "Нет игрока или карты."); return true; }
+                byte[] buf = ((org.bukkit.craftbukkit.map.CraftMapView) v).render((org.bukkit.craftbukkit.entity.CraftPlayer) who).buffer;
+                java.awt.image.BufferedImage img = new java.awt.image.BufferedImage(512, 512, java.awt.image.BufferedImage.TYPE_INT_RGB);
+                for (int i = 0; i < buf.length; i++) {
+                    java.awt.Color c = buf[i] >= 0 && buf[i] < 4 ? java.awt.Color.LIGHT_GRAY : org.bukkit.map.MapPalette.getColor(buf[i]);
+                    for (int k = 0; k < 16; k++) img.setRGB((i % 128) * 4 + k % 4, (i / 128) * 4 + k / 4, c.getRGB());
+                }
+                try { javax.imageio.ImageIO.write(img, "png", new java.io.File(plugin.getDataFolder(), "minimap.png")); }
+                catch (java.io.IOException ex) { sender.sendMessage(ChatColor.RED + ex.toString()); return true; }
+                sender.sendMessage(ChatColor.GREEN + "minimap.png, id=" + v.getId());
+                return true;
+            }
             case "rift": {
                 Bot b = args.length > 1 ? bm.byName(args[1]) : null;
                 sender.sendMessage(b == null ? ChatColor.RED + "Нет такого бота." : b.forceRift()

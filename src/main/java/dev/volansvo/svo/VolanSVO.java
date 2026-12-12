@@ -18,6 +18,8 @@ public class VolanSVO extends JavaPlugin {
     private WardenManager wardenManager;
     private BossbarManager bossbarManager;
     private MapManager mapManager;
+    private dev.volansvo.svo.managers.ZoneManager zoneManager;
+    private dev.volansvo.svo.managers.MiniMap miniMap;
     private ChaosManager chaosManager;
     private dev.volansvo.svo.bots.BotManager botManager;
 
@@ -34,8 +36,18 @@ public class VolanSVO extends JavaPlugin {
         airdropManager = new AirdropManager(this);
         wardenManager  = new WardenManager(this);
         chaosManager   = new ChaosManager(this);
+        zoneManager    = new dev.volansvo.svo.managers.ZoneManager(this);
+        miniMap        = new dev.volansvo.svo.managers.MiniMap(this);
         gameManager    = new GameManager(this);
         botManager     = new dev.volansvo.svo.bots.BotManager(this);
+        // Через минуту после запуска: миникарты всех карт (создать недостающие, нарисовать
+        // местность в кэш), чтобы на старте игры это уже было готово.
+        getServer().getScheduler().runTaskLater(this, () -> {
+            for (dev.volansvo.svo.maps.MapData md : mapManager.getAll().values()) {
+                if (md.getSourceWorld() == null || getServer().getWorld(md.getSourceWorld()) == null) continue;
+                try { miniMap.ensure(md); } catch (Throwable t) { getLogger().warning("[СВО] Миникарта " + md.getId() + ": " + t); }
+            }
+        }, 20L * 60);
 
         getCommand("svolobby").setExecutor(new StartSvoCommand(this));
         PlaySvoCommand playCmd = new PlaySvoCommand(this);
@@ -122,6 +134,8 @@ public class VolanSVO extends JavaPlugin {
     public WardenManager getWardenManager()   { return wardenManager; }
     public BossbarManager getBossbarManager() { return bossbarManager; }
     public MapManager getMapManager()         { return mapManager; }
+    public dev.volansvo.svo.managers.ZoneManager getZoneManager() { return zoneManager; }
+    public dev.volansvo.svo.managers.MiniMap getMiniMap()         { return miniMap; }
     public ChaosManager getChaosManager()     { return chaosManager; }
     public dev.volansvo.svo.bots.BotManager getBotManager() { return botManager; }
 }

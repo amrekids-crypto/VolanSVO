@@ -13,6 +13,7 @@ import dev.volansvo.svo.bots.mind.Progress;
 import dev.volansvo.svo.bots.mind.Search;
 import dev.volansvo.svo.bots.mind.Tactics;
 import dev.volansvo.svo.bots.nms.BotNms;
+import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -415,6 +416,38 @@ public final class Bot {
         }
     }
 
+    private int shotAtNote = -1000;
+
+    /**
+     * По боту стреляют, но мимо (ствол смотрит на него, пули летят рядом). Человек это сразу
+     * понимает: отвечает огнём или уходит. Раньше бот замечал только попадания и стоял под
+     * огнём мазилы с автоматом в руках.
+     */
+    void onShotAt(LivingEntity src, int now) {
+        if (src == null || src.getUniqueId().equals(id)) return;
+        if (src instanceof Player && hooks.sameTeam(id, src.getUniqueId())) return;
+        if (isFaction(src)) return;
+        Player me = player();
+        if (me == null || !src.getWorld().equals(me.getWorld())) return;
+        if (now - shotAtNote > 100) { shotAtNote = now; journal.add(now, Journal.Kind.SENSE, "по мне стреляют: " + src.getName()); }
+        lastHurt = Math.max(lastHurt, now - 15); // под огнём - как будто задели
+        Contact c = contact(src);
+        if (!c.visible) {
+            double r = 1.5 + src.getLocation().distance(me.getLocation()) * 0.06;
+            c.last = src.getLocation().add(rnd.nextGaussian() * r * 0.5, 0, rnd.nextGaussian() * r * 0.5);
+            c.learn(Belief.Source.DAMAGE, r, now);
+            heardAt = c.last.clone();
+            heardTick = now;
+        }
+        c.seenTick = now;
+        c.attackedMe = true;
+        affect.threat();
+        if (target == null || target.entity != src) {
+            if (me.getLocation().distanceSquared(c.last) < 45 * 45) setTarget(c);
+            else if (!c.visible) markDanger(c.last, 50, now);
+        }
+    }
+
     /** Рядом выстрел/взрыв: бот слышит, откуда. */
     void onHeard(LivingEntity source, int now) {
         if (source == null || source.getUniqueId().equals(id)) return;
@@ -635,6 +668,7 @@ public final class Bot {
     void onDealt(LivingEntity victim, double damage, int now) {
         if (learnKey != null && victim == learnTarget) learnDealt += damage;
         if (victim == eiShotTarget) eiHitTick = now;
+        if (now - pistolShotTick <= 2) { pistolHits += 1; pistolShotTick = -1000; }
         Contact c = contacts.get(victim.getUniqueId());
         if (c == null) return;
         c.dealt = hurtGuess(c, now) + damage;
@@ -1265,7 +1299,7 @@ public final class Bot {
         // 4. Зона. Враг рядом, а зона стоит (или до края ещё секунд 10 хода) - сначала бой.
         // Начали уходить от едущей зоны - уходим до конца (на 40 блоков вглубь), а не мечемся между
         // боем и отходом каждый раз, когда край чуть отстал.
-        if (zoneRetreat && (zoneEdge(p) >= 40 || zoneEta(p, now) > zoneNeed(p, now) + 60)) {
+        if (zoneRetreat && (zoneEdge(p) >= 40 && outsideNextZone(p) < 0 || zoneEta(p, now) > zoneNeed(p, now) + 60)) {
             zoneRetreat = false;
             note(name + " отошёл от зоны: до края " + (int) zoneEdge(p) + ", дойдёт через " + (int) Math.min(9999, zoneEta(p, now)) + "с");
         }
@@ -1568,6 +1602,15 @@ public final class Bot {
         if (visitPoint != null) {
             final Location vp = at(p.getWorld(), visitPoint.getX(), visitPoint.getZ(), me);
             opts.add(new Option(Goal.ROAM, 36 + aggr * 12 + (lootDone ? 10 : 0), () -> { roam = vp; roamUntil = visitUntil; roamSprint = true; }));
+        }
+
+        // На крыше большой постройки (мечеть в центре Востока) делать нечего: обзор есть, а
+        // укрыться негде и слезть потом долго. Сундуков рядом нет - спускаемся к земле.
+        if (now >= roofCheckAt) { roofCheckAt = now + 40; roofCached = BotNms.onGround(p) && onHighRoof(p); }
+        if (roofCached && now >= roofGiveUpUntil) {
+            final Location down = groundNear(p.getWorld(), me.getX(), me.getZ(), me.getBlockY());
+            if (Math.abs(down.getY() - me.getY()) > 4)
+                opts.add(new Option(Goal.ROAM, 30 + (lootDone ? 30 : 12), () -> { roam = down; roamDown = true; roamUntil = now + 20 * 40; roamSprint = false; }));
         }
 
         opts.add(new Option(Goal.ROAM, 10, null));
@@ -2224,6 +2267,12 @@ public final class Bot {
                 // Точку прогулки накроет едущая зона - берём новую.
                 if (roam != null && borderShrinking && !insideBorder(p.getWorld(), roam.getX(), roam.getZ(), 10 + Math.min(80, borderEdgeSpeed * 20 * 60))) roam = null;
                 if (roam == null || now > roamUntil || nav.arrived(p, 4) || nav.getFailures() > 3) {
+                    // Спуск с крыши не удался (пути вниз нет) - минуту не пытаемся, гуляем по крыше.
+                    if (roamDown && roam != null && !nav.arrived(p, 4)) {
+                        roofGiveUpUntil = now + 20 * 60;
+                        note(name + " с крыши не слезть, пробую позже");
+                    }
+                    roamDown = false;
                     roam = roamPoint(p);
                     roamUntil = now + 20 * 40;
                     roamSprint = rnd.nextInt(10) > 1;
@@ -3458,9 +3507,22 @@ public final class Bot {
     private Location mapCenter(Player p) {
         World w = p.getWorld();
         Location c = w.getWorldBorder().getCenter();
+        double[] nz = hooks.nextZone();
+        if (nz != null) c = new Location(w, nz[0], c.getY(), nz[1]); // центр следующей зоны (финальной в конце)
         int x = c.getBlockX(), z = c.getBlockZ();
-        return new Location(w, x + 0.5, groundTop(w, x, z, p.getLocation().getBlockY()), z + 0.5);
+        // Кэш: центр зоны двигается медленно, а поиск земли рядом с постройкой не бесплатный.
+        if (centerCache != null && centerCache.getWorld().equals(w) && Math.abs(centerKeyX - x) < 3 && Math.abs(centerKeyZ - z) < 3)
+            return centerCache;
+        centerKeyX = x; centerKeyZ = z;
+        centerCache = groundNear(w, x + 0.5, z + 0.5, p.getLocation().getBlockY());
+        return centerCache;
     }
+    private Location centerCache;
+    private int centerKeyX, centerKeyZ;
+    private int roofCheckAt;
+    private boolean roofCached;
+    private boolean roamDown;
+    private int roofGiveUpUntil;
 
     /**
      * Поверхность в столбце (x,z): верх самого высокого блока без листвы. Летающие постройки
@@ -4541,8 +4603,8 @@ public final class Bot {
         double lo, hi;
         switch (w) {
             case GUN: {
-                boolean pistol = "pistol".equals(Items.warkitId(p.getInventory().getItemInMainHand()));
-                lo = pistol ? 4 : 7; hi = pistol ? 22 : 42; break;
+                boolean pistol = pistolInHand(p);
+                lo = pistol ? 3 : 7; hi = pistol ? pistolReach() : 42; break;
             }
             case AUTO: lo = 5; hi = 35; break;
             case SHOTGUN: lo = 0; hi = 6; break;
@@ -4744,7 +4806,12 @@ public final class Bot {
         if (BotNms.inWater(p)) tol *= 1.5f; // на плаву качает - идеального прицела не дождаться
         switch (w) {
             case GUN:
-                if (aimedAtPoint(p, aim, tol * 1.4f)) fireGun(p, now, aim);
+                if (pistolInHand(p)) {
+                    // Пистолет с его разбросом мажет издалека: стреляем только с дистанции, где он
+                    // попадает, и только когда прицел устоялся. Дальше - подходим, не тратя патроны.
+                    boolean underFire = target != null && target.attackedMe && now - lastHurt < 60 && d <= 28;
+                    if ((d <= pistolReach() + 4 || underFire) && aimedAtPoint(p, aim, tol * (underFire && d > pistolReach() + 4 ? 0.6f : 0.9f))) fireGun(p, now, aim);
+                } else if (aimedAtPoint(p, aim, tol * 1.4f)) fireGun(p, now, aim);
                 break;
             case LAUNCHER:
                 if (now >= nextFire && aimedAtPoint(p, aim, 6f)) {
@@ -4885,6 +4952,30 @@ public final class Bot {
         if (ammo == 0) { reload(p, now); return; }
         BotNms.useItem(p, false);
         nextFire = now + 4;
+        if ("pistol".equals(Items.warkitId(gun))) {
+            pistolShots = pistolShots * 0.92 + 1;
+            pistolHits *= 0.92;
+            pistolShotTick = now;
+            nextFire = now + 5; // у пистолета кулдаун 5 тиков, чаще жать бесполезно
+        }
+    }
+
+    /** Меткость из пистолета (затухающий счёт попаданий к выстрелам): разброс у него большой. */
+    private double pistolShots, pistolHits;
+    private int pistolShotTick = -1000;
+
+    private double pistolAccuracy() {
+        return pistolShots < 4 ? 0.45 : pistolHits / pistolShots;
+    }
+
+    /** Самый дальний выстрел, на который пистолет ещё попадает (и куда бот подходит с ним). */
+    private double pistolReach() {
+        double a = pistolAccuracy();
+        return a < 0.2 ? 7 : a < 0.35 ? 10 : a < 0.5 ? 14 : 18;
+    }
+
+    private boolean pistolInHand(Player p) {
+        return "pistol".equals(Items.warkitId(p.getInventory().getItemInMainHand()));
     }
 
     private void reload(Player p, int now) {
@@ -4939,6 +5030,16 @@ public final class Bot {
         if (custom >= 0 && d > 3 && d < 20 && mgr.learning().worksAt(Items.customKey(inv.getItem(custom)), d)) return Weapon.CUSTOM;
         if (sprayer && d < 6.5) return Weapon.SPRAYER;
         if (auto >= 0 && d <= 45) return Weapon.AUTO;
+        if (gun && "pistol".equals(Items.warkitId(inv.getItem(findGun(p))))) {
+            // Из пистолета бот мажет: издалека лучше лук/ракетница, вблизи хороший меч.
+            double reach = pistolReach();
+            if (d > reach + 4) {
+                if ((bow || xbow) && d > 6) return bow ? Weapon.BOW : Weapon.CROSSBOW;
+                if (launcher && d > 9) return Weapon.LAUNCHER;
+            }
+            if (pistolAccuracy() < 0.25 && meleeSlot >= 0 && melee >= 7 && d <= 4.5) return Weapon.MELEE;
+            if (shotgun >= 0 && d <= 10) return Weapon.SHOTGUN;
+        }
         if (gun) return Weapon.GUN;
         if (shotgun >= 0 && d <= 14) return Weapon.SHOTGUN;
         if (launcher && d > 9) return Weapon.LAUNCHER;
@@ -5029,8 +5130,28 @@ public final class Bot {
     // ---- «Воля Аллаха» (плагин AllahRift): ПКМ по земле ставит портал на 10 с, вошёл - уносит в
     // одну из высоких точек карты (на Донбассе - в воздух над центром) с медленным падением.
     private static final org.bukkit.NamespacedKey RIFT_KEY = new org.bukkit.NamespacedKey("allahrift", "rift_item");
-    private int riftStage, riftUntil, nextRift, riftSlot = -1;
+    private int riftStage, riftUntil, nextRift, riftSlot = -1, riftCount, riftCheckAt;
     private Location riftAt;
+
+    /** Предмет ушёл из руки (или стало меньше) - портал поставлен. */
+    private boolean riftUsed(Player p) {
+        ItemStack h = p.getInventory().getItem(riftSlot);
+        return !isRiftItem(h) || h.getAmount() < riftCount;
+    }
+
+    /** Обработчик ПКМ плагина AllahRift со свежим (не отменённым) событием. */
+    private static void riftDirect(Player p, Block clicked) {
+        org.bukkit.plugin.Plugin pl = Bukkit.getPluginManager().getPlugin("AllahRift");
+        if (pl == null || !pl.isEnabled()) return;
+        try {
+            java.lang.reflect.Method m = pl.getClass().getMethod("onPlayerInteract", org.bukkit.event.player.PlayerInteractEvent.class);
+            org.bukkit.event.player.PlayerInteractEvent ev = new org.bukkit.event.player.PlayerInteractEvent(p,
+                org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK, p.getInventory().getItemInMainHand(), clicked,
+                org.bukkit.block.BlockFace.UP, org.bukkit.inventory.EquipmentSlot.HAND);
+            m.invoke(pl, ev);
+        } catch (Throwable ignored) {
+        }
+    }
 
     private static boolean isRiftItem(ItemStack it) {
         return it != null && it.hasItemMeta() && it.getPersistentDataContainer().getKeys().contains(RIFT_KEY);
@@ -5070,6 +5191,7 @@ public final class Bot {
         riftAt = ground.getLocation().add(0.5, 1.0, 0.5);
         riftStage = 1;
         riftUntil = now + 40;
+        dropLanding = null; // после портала выбираем, куда садиться, заново (не на крышу)
         nextRift = now + 20 * 90;
         note(name + " ставит «Волю Аллаха»: " + why);
         return true;
@@ -5085,11 +5207,28 @@ public final class Bot {
             double cx = riftAt.getX() - eye.getX(), cy = riftAt.getY() - 0.05 - eye.getY(), cz = riftAt.getZ() - eye.getZ();
             motor.stop(p);
             if (!motor.aim(p, Motor.yawTo(cx, cz), Motor.pitchTo(cx, cy, cz), 6f)) return true;
+            riftCount = p.getInventory().getItemInMainHand().getAmount();
             BotNms.useItemOn(p, riftAt.getBlockX(), riftAt.getBlockY() - 1, riftAt.getBlockZ(), 1);
             p.swingMainHand();
             riftStage = 2;
             riftUntil = now + 20 * 9;
+            riftCheckAt = now + 3;
             return true;
+        }
+        // Портал открылся - предмет списан. Нет: клик съел чужой плагин (на сервере отменяют ПКМ
+        // ботов), и AllahRift его не видит. Зовём его обработчик напрямую, не вышло - бросаем.
+        if (riftStage == 2 && riftCheckAt > 0 && now >= riftCheckAt) {
+            riftCheckAt = 0;
+            if (!riftUsed(p)) {
+                riftDirect(p, riftAt.getBlock().getRelative(org.bukkit.block.BlockFace.DOWN));
+                if (!riftUsed(p)) {
+                    note(name + ": «Воля Аллаха» не сработала, убираю");
+                    riftStage = 0;
+                    nextRift = now + 20 * 120;
+                    return false;
+                }
+                note(name + ": портал открыт в обход отменённого клика");
+            }
         }
         // Входим в портал (радиус входа 0.85): идём точно в центр клетки.
         double dx = riftAt.getX() - l.getX(), dz = riftAt.getZ() - l.getZ();
@@ -8405,6 +8544,9 @@ public final class Bot {
         if (now - zoneEtaTick < 20) return zoneEtaCached;
         zoneEtaTick = now;
         double edge = zoneEdge(p), eta = Double.MAX_VALUE;
+        // Зона стадиями (центр едет): считаем по плану видимой стадии, как игрок по карте.
+        double staged = edge <= 0 ? -1 : hooks.zoneEtaAt(p.getLocation().getX(), p.getLocation().getZ());
+        if (staged >= 0) return zoneEtaCached = staged;
         try {
             if (edge <= 0) eta = 0;
             else {
@@ -8445,7 +8587,22 @@ public final class Bot {
     }
 
     /** Край зоны ближе 40 блоков и дойдёт раньше, чем мы спокойно успеем отойти: уходим сейчас, хоть из боя. */
+    /** На сколько блоков бот за следующей зоной (меньше нуля - внутри или стадий нет). */
+    private double outsideNextZone(Player p) {
+        double[] nz = hooks.nextZone();
+        if (nz == null) return -1;
+        Location l = p.getLocation();
+        return Math.max(Math.abs(l.getX() - nz[0]), Math.abs(l.getZ() - nz[1])) - nz[2] / 2.0 + 8;
+    }
+
     private boolean zoneUrgent(Player p, int now) {
+        // Мы вне следующей зоны (она на карте): дорога до неё длинная - выходим заранее.
+        double[] nz = hooks.nextZone();
+        if (nz != null) {
+            Location l = p.getLocation();
+            double out = Math.max(Math.abs(l.getX() - nz[0]), Math.abs(l.getZ() - nz[1])) - nz[2] / 2.0;
+            if (out > 0 && zoneEta(p, now) < out / 3.5 + 25) return true;
+        }
         double edge = zoneEdge(p);
         if (edge >= 40) return false;
         return zoneEta(p, now) < zoneNeed(p, now) + 12;
@@ -8461,6 +8618,9 @@ public final class Bot {
     private Location zoneSafePoint(Player p) {
         WorldBorder wb = p.getWorld().getWorldBorder();
         Location c = wb.getCenter();
+        // Следующая зона уже на карте: бежим в неё, а не к центру нынешней.
+        double[] nz = hooks.nextZone();
+        if (nz != null) c = new Location(p.getWorld(), nz[0], c.getY(), nz[1]);
         Location l = p.getLocation();
         Vector dir = c.toVector().subtract(l.toVector()).setY(0);
         double len = dir.length();
@@ -8586,6 +8746,8 @@ public final class Bot {
                 int[] c = all[rnd.nextInt(all.length)];
                 double d = Math.hypot(c[0] - l.getX(), c[2] - l.getZ());
                 if (!insideBorder(w, c[0], c[2], 20)) continue;
+                // Сундук на крыше или минарете: сядем на крышу и потом не слезем.
+                if (w.isChunkLoaded(c[0] >> 4, c[2] >> 4) && c[1] > terrainLevel(w, c[0], c[2], c[1]) + 12) continue;
                 // Не садимся рядом с Жириновским.
                 if (warden != null && Math.hypot(c[0] - warden.getLocation().getX(), c[2] - warden.getLocation().getZ()) < 45) continue;
                 if (d < bestD) { bestD = d; best = new Location(w, c[0] + 0.5, c[1], c[2] + 0.5); }
@@ -8778,6 +8940,11 @@ public final class Bot {
         // Летим только к тому, о ком знаем (видели, слышали, сказали свои, заметили на карте).
         Player tgt = knownEnemy(useFpv ? 150 : 100, 20 * 30);
         if (tgt == null || !pilot.safeTarget(tgt)) return;
+        // Бомбосброс по цели в воде бесполезен: бомба тонет и не рвётся. Тогда FPV или ждём.
+        if (!useFpv && DronePilot.wetBelow(tgt.getWorld(), tgt.getLocation())) {
+            if (fpv < 0) return;
+            useFpv = true;
+        }
         if (!hold(p, useFpv ? fpv : bomber, now)) return;
         nav.clear();
         motor.stop(p);
@@ -9822,7 +9989,10 @@ public final class Bot {
     }
 
     private Location at(World w, double x, double z, Location near) {
-        return new Location(w, x, nearY(w, (int) Math.floor(x), (int) Math.floor(z), near.getBlockY()), z);
+        int y = nearY(w, (int) Math.floor(x), (int) Math.floor(z), near.getBlockY());
+        // Точки плана не на высоких крышах: бот на крыше брал её уровень и стоял там.
+        if (y > terrainLevel(w, x, z, near.getBlockY()) + 7) return groundNear(w, x, z, near.getBlockY());
+        return new Location(w, x, y, z);
     }
 
     /** Точка на «кольце» вокруг центра зоны со своей стороны (frac - доля полуразмера зоны). */
@@ -9836,19 +10006,85 @@ public final class Bot {
         return at(w, c.getX() + dx / d * r, c.getZ() + dz / d * r, me);
     }
 
-    /** Самое высокое место, где можно стоять, в радиусе r от (x,z): обзор и выгодная позиция. */
+    /**
+     * Самое высокое место, где можно стоять, в радиусе r от (x,z): обзор и выгодная позиция.
+     * Холм - да, крыша большой постройки или верх стены - нет: на Востоке в центре мечеть с
+     * крышей на 40 блоков выше земли, и боты с планом «держать центр» сидели на ней.
+     */
     private Location highGround(Player p, double x, double z, double r) {
         World w = p.getWorld();
         Location best = null;
-        for (int k = 0; k < 10; k++) {
+        int cap = terrainLevel(w, x, z, p.getLocation().getBlockY()) + 7;
+        for (int k = 0; k < 12; k++) {
             double a = rnd.nextDouble() * Math.PI * 2, rr = k == 0 ? 0 : rnd.nextDouble() * r;
             int bx = (int) Math.floor(x + Math.cos(a) * rr), bz = (int) Math.floor(z + Math.sin(a) * rr);
             if (!w.isChunkLoaded(bx >> 4, bz >> 4)) continue;
             int y = groundTop(w, bx, bz, p.getLocation().getBlockY());
-            if (!walkable(w, bx, y, bz)) continue;
+            if (y > cap || !walkable(w, bx, y, bz)) continue;
             if (best == null || y > best.getY()) best = new Location(w, bx + 0.5, y, bz + 0.5);
         }
-        return best != null ? best : at(w, x, z, p.getLocation());
+        return best != null ? best : groundNear(w, x, z, p.getLocation().getBlockY());
+    }
+
+    /** Уровень земли вокруг (x,z) по кольцам до 64 блоков (нижняя треть высот): крыши и стены не в счёт. */
+    private static final java.util.Map<Long, Integer> TERRAIN = new java.util.HashMap<Long, Integer>();
+    private static java.util.UUID terrainWorld;
+
+    static int terrainLevel(World w, double x, double z, int near) {
+        if (!w.getUID().equals(terrainWorld)) { TERRAIN.clear(); terrainWorld = w.getUID(); }
+        int cx = (int) Math.floor(x) >> 4, cz = (int) Math.floor(z) >> 4;
+        long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
+        Integer c = TERRAIN.get(key);
+        if (c != null) return c;
+        int[] ys = new int[40];
+        int n = 0;
+        for (int r : new int[]{0, 18, 32, 48, 64}) {
+            for (int k = 0; k < 8; k++) {
+                double a = k * Math.PI / 4 + r * 0.11;
+                int sx = cx * 16 + 8 + (int) Math.round(Math.cos(a) * r), sz = cz * 16 + 8 + (int) Math.round(Math.sin(a) * r);
+                if (!w.isChunkLoaded(sx >> 4, sz >> 4)) continue;
+                ys[n++] = surfaceY(w, sx, sz);
+                if (r == 0) break;
+            }
+        }
+        if (n < 5) return near; // вокруг не загружено - не кэшируем
+        java.util.Arrays.sort(ys, 0, n);
+        int v = ys[n / 3];
+        if (TERRAIN.size() > 4096) TERRAIN.clear();
+        TERRAIN.put(key, v);
+        return v;
+    }
+
+    /** Верх столбца (без листвы, барьеров и висящих в воздухе построек). */
+    private static int surfaceY(World w, int x, int z) {
+        int y = w.getHighestBlockYAt(x, z, org.bukkit.HeightMap.MOTION_BLOCKING_NO_LEAVES);
+        int min = w.getMinHeight() + 1;
+        while (y > min && (w.getBlockAt(x, y, z).getType() == Material.BARRIER || w.getBlockAt(x, y, z).isPassable())) y--;
+        return y + 1;
+    }
+
+    /** Ближайшая к (x,z) точка у земли (не на крыше большой постройки). */
+    private Location groundNear(World w, double x, double z, int near) {
+        int bx = (int) Math.floor(x), bz = (int) Math.floor(z);
+        int lvl = terrainLevel(w, x, z, near);
+        int y0 = groundTop(w, bx, bz, near);
+        if (y0 <= lvl + 7) return new Location(w, bx + 0.5, y0, bz + 0.5);
+        for (int r = 6; r <= 72; r += 4) {
+            for (int k = 0; k < 16; k++) {
+                double a = k * Math.PI / 8 + r * 0.37;
+                int sx = bx + (int) Math.round(Math.cos(a) * r), sz = bz + (int) Math.round(Math.sin(a) * r);
+                if (!w.isChunkLoaded(sx >> 4, sz >> 4)) continue;
+                int y = groundTop(w, sx, sz, near);
+                if (y <= lvl + 7 && walkable(w, sx, y, sz)) return new Location(w, sx + 0.5, y, sz + 0.5);
+            }
+        }
+        return new Location(w, bx + 0.5, y0, bz + 0.5);
+    }
+
+    /** Бот на крыше или стене высоко над землёй вокруг. */
+    private boolean onHighRoof(Player p) {
+        Location l = p.getLocation();
+        return l.getY() > terrainLevel(l.getWorld(), l.getX(), l.getZ(), l.getBlockY()) + 14;
     }
 
     /** Засада: место, вокруг которого больше всего сундуков (туда придут лутать), и где тихо. */
@@ -9865,8 +10101,9 @@ public final class Bot {
             if (!insideBorder(w, c[0], c[2], zoneKeep() + 10)) continue;
             double d = Math.hypot(c[0] - me.getX(), c[2] - me.getZ());
             if (d > 220) continue;
+            if (c[1] > terrainLevel(w, c[0], c[2], c[1]) + 14) continue; // сундук на крыше/минарете - не место для засады
             int n = 0;
-            for (int[] o : all) if (Math.abs(o[0] - c[0]) < 20 && Math.abs(o[2] - c[2]) < 20) n++;
+            for (int[] o : all) if (Math.abs(o[0] - c[0]) < 20 && Math.abs(o[2] - c[2]) < 20 && Math.abs(o[1] - c[1]) < 12) n++;
             Spots sp = mgr.spots();
             double score = n * 3 - d * 0.03 - tm.heat(c[0], c[2], now) * 2
                 + Math.min(6, sp.count(Spots.LOOT, c[0], c[2]) * 0.5 + sp.count(Spots.FIGHT, c[0], c[2]) * 0.2);

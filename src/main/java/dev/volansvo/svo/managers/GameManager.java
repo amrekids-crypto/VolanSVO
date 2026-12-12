@@ -240,6 +240,26 @@ public class GameManager {
         return team;
     }
 
+    /**
+     * Раз в секунду: участник, которого убрали из всех команд (SCore снимает цвет свечения,
+     * удаляя игрока из team_ЦВЕТ), снова прячет ник. Чужие команды переписываются в пакетах
+     * (bots.TeamGlow), а без команды ник виден всем.
+     */
+    private void keepNameTagsHidden() {
+        org.bukkit.scoreboard.Scoreboard board = Bukkit.getScoreboardManager().getMainScoreboard();
+        org.bukkit.scoreboard.Team hide = null;
+        for (Map.Entry<UUID, SvoPlayer> en : players.entrySet()) {
+            Player p = Bukkit.getPlayer(en.getKey());
+            if (p == null || board.getEntryTeam(p.getName()) != null) continue;
+            // В отряде - обратно в свой отряд (там и запрет урона по своим).
+            int tid = en.getValue().getTeamId();
+            org.bukkit.scoreboard.Team squad = tid >= 0 ? board.getTeam(SQUAD_TEAM_PREFIX + tid) : null;
+            if (squad != null) { squad.addEntry(p.getName()); continue; }
+            if (hide == null) hide = getHideTeam();
+            hide.addEntry(p.getName());
+        }
+    }
+
     /** Скрывает ник игрока над головой (добавляет в команду svohide). */
     public void hideNameTag(Player p) {
         getHideTeam().addEntry(p.getName());
@@ -2377,6 +2397,10 @@ public class GameManager {
                          plugin.getConfig().getDouble("worldborder.center_z"));
             wb.setSize(plugin.getConfig().getDouble("worldborder.start_size"));
         }
+        // Зона стадиями со смещением центра (как в Фортнайте), следующая видна на миникарте.
+        plugin.getZoneManager().plan(gameWorld, wb.getCenter().getX(), wb.getCenter().getZ(), wb.getSize(), baseZoneSchedule(), timerTicks);
+        // Миникарта: у карты без своей MapView (Восток) создаём её, рисуем местность и зону.
+        try { plugin.getMiniMap().ensure(bmap); } catch (Throwable t) { plugin.getLogger().warning("[СВО] Миникарта: " + t); }
 
         plugin.getBossbarManager().setupTimerBar(timerTicks);
 
@@ -2543,6 +2567,7 @@ public class GameManager {
                     checkWinCondition(); } });
                 if (zirEnabled && currentTick % 20 == 0) safe("wardenForceKill", new Runnable() { public void run() {
                     checkWardenForceKill(); } });
+                if (currentTick % 20 == 10) safe("nameTags", new Runnable() { public void run() { keepNameTagsHidden(); } });
                 if (currentTick % 20 == 0) safe("banditStands", new Runnable() { public void run() {
                     handleBanditStands(); } });
                 // Обновляем NIGHT_VISION спектаторам каждые 4 сек (длительность 15 сек)
@@ -2578,6 +2603,7 @@ public class GameManager {
      */
     private void startOvertime() {
         overtime = true;
+        plugin.getZoneManager().stop();
         currentTick = OVERTIME_TICKS;
         // «Боты доигрывают 30 секунд» считается от currentTick - переносим отсчёт.
         if (noHumansSinceTick >= 0) noHumansSinceTick = OVERTIME_TICKS;
@@ -2611,11 +2637,13 @@ public class GameManager {
     private void handleBorderShrink() {
         World gw = plugin.getWorldManager().getGameWorld();
         if (gw == null) return;
+        if (overtime) return;
+        if (plugin.getZoneManager().isActive()) { plugin.getZoneManager().tick(gw, currentTick); return; }
         WorldBorder wb = gw.getWorldBorder();
         // Итоговый размер зоны в конце ОДИНАКОВ для обоих режимов (940+940 блоков сужения) -
         // "быстрая зона" влияет только на скорость (сколько секунд едет до той же точки),
         // а не на то, где зона в итоге останавливается.
-        for (long[] ph : zoneSchedule()) {
+        for (long[] ph : baseZoneSchedule()) {
             if (currentTick != ph[0]) continue;
             wb.setSize(wb.getSize() - ph[1], ph[2]);
             if (ph[0] == 15000) broadcastGame(ChatColor.AQUA + "Зона начала сужаться!");
@@ -2628,6 +2656,12 @@ public class GameManager {
      * Боты по нему заранее знают, когда и куда поедет зона.
      */
     public long[][] zoneSchedule() {
+        if (plugin.getZoneManager().isActive()) return plugin.getZoneManager().asSchedule();
+        return baseZoneSchedule();
+    }
+
+    /** Старое расписание: окно сужения и итоговый размер, по нему ZoneManager делит зону на стадии. */
+    public long[][] baseZoneSchedule() {
         long duration15 = fastZone ? 500L : 627L;    // рейт: on 1.88/с, off ~1.5/с (как раньше)
         long duration30 = fastZone ? 1000L : 1567L;  // рейт: on 0.94/с, off ~0.6/с (как раньше)
         return new long[][]{{30000, 940, duration30}, {15000, 940, duration15}};
@@ -3464,6 +3498,7 @@ public class GameManager {
         activeVote = null;
         winner = null;
         currentTick = 0;
+        plugin.getZoneManager().stop();
         respawnGrace.clear();
         sleptThisRound.clear();
         yanikLastStrike.clear();
@@ -3595,6 +3630,7 @@ public class GameManager {
         activeVote = null;
         winner = null;
         currentTick = 0;
+        plugin.getZoneManager().stop();
         state = GameState.IDLE;
     }
 
@@ -3720,6 +3756,7 @@ public class GameManager {
         queue.clear();
         winner = null;
         currentTick = 0;
+        plugin.getZoneManager().stop();
         glowTimer = 4800;
         airdropTimer = 0;
         activeVote = null;
