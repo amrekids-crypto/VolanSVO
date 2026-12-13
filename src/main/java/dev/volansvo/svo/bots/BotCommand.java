@@ -58,6 +58,14 @@ public final class BotCommand implements CommandExecutor {
                 sender.sendMessage(ChatColor.GREEN + "Искры - путь, белый столб - цель, огонь - где ищет врага, зелёное - позиция в бою.");
                 return true;
             }
+            case "airdrop": {
+                // /asvobot airdrop - сбросить аирдроп сейчас (проверка места падения)
+                org.bukkit.World gw = plugin.getWorldManager().getGameWorld();
+                if (gw == null || !plugin.getGameManager().isGameActive()) { sender.sendMessage(ChatColor.RED + "Игра не идёт."); return true; }
+                plugin.getAirdropManager().triggerAirdrop(gw, new java.util.ArrayList<org.bukkit.entity.Player>(gw.getPlayers()));
+                sender.sendMessage(ChatColor.GREEN + "Аирдроп сброшен (место в консоли).");
+                return true;
+            }
             case "mappng": {
                 // /asvobot mappng <игрок> - миникарта глазами игрока в plugins/VolanSVO/minimap.png (проверка слоя зоны)
                 org.bukkit.entity.Player who = args.length > 1 ? org.bukkit.Bukkit.getPlayerExact(args[1]) : null;

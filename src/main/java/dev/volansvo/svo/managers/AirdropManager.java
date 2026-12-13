@@ -181,9 +181,26 @@ public class AirdropManager {
             // Барьер слишком маленький - ничего не пишем в чат
             return;
         }
-        final double tx = cx + (rng.nextDouble() * 2 - 1) * half;
-        final double tz = cz + (rng.nextDouble() * 2 - 1) * half;
+        // Зона стадиями: дроп падает в следующую (белую на миникарте) зону или чуть за её краем,
+        // а пока она не объявлена - ближе к центру нынешней. Иначе ящик часто падал у самой зоны.
+        double ax = cx, az = cz, ah = half;
+        ZoneManager zm = plugin.getZoneManager();
+        if (zm != null && zm.isActive()) {
+            ZoneManager.Stage st = zm.next(plugin.getGameManager().getCurrentTick());
+            if (st != null) { ax = st.cx; az = st.cz; ah = st.size / 2.0 + 15; }
+            else ah = Math.max(20, half * 0.6);
+        }
+        // Не дальше края нынешней зоны с запасом (дроп падает ~20 с, зона за это время подъедет).
+        double inner = Math.max(8, wb.getSize() / 2.0 - Math.min(BORDER_BUFFER, wb.getSize() * 0.15));
+        double minX = Math.max(ax - ah, cx - inner), maxX = Math.min(ax + ah, cx + inner);
+        double minZ = Math.max(az - ah, cz - inner), maxZ = Math.min(az + ah, cz + inner);
+        if (minX > maxX) { minX = maxX = Math.max(cx - inner, Math.min(cx + inner, ax)); }
+        if (minZ > maxZ) { minZ = maxZ = Math.max(cz - inner, Math.min(cz + inner, az)); }
+        final double tx = minX + rng.nextDouble() * (maxX - minX);
+        final double tz = minZ + rng.nextDouble() * (maxZ - minZ);
         final double ty = AIRDROP_START_Y;
+        plugin.getLogger().info(String.format("[СВО] Аирдроп падает в %.0f, %.0f (зона %.0f,%.0f размер %.0f; цель %.0f,%.0f ±%.0f)",
+            tx, tz, cx, cz, wb.getSize(), ax, az, ah));
 
         // Чанки места падения и шаблона лута грузим в фоне (до появления дропа 3 сек) и
         // держим тикетом: синхронная загрузка дальнего чанка давала пик тика в 100-200 мс.
