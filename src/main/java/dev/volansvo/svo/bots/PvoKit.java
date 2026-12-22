@@ -124,6 +124,15 @@ final class PvoKit {
         return c instanceof Collection ? (Collection<?>) c : Collections.emptyList();
     }
 
+    static Collection<?> turrets() {
+        return all();
+    }
+
+    static UUID id(Object t) {
+        Object o = call(t, "id");
+        return o instanceof UUID ? (UUID) o : null;
+    }
+
     static UUID owner(Object t) {
         Object o = call(t, "owner");
         return o instanceof UUID ? (UUID) o : null;

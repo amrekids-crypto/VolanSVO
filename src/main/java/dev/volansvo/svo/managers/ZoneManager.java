@@ -28,8 +28,8 @@ public final class ZoneManager {
     }
 
     private static final int STAGES = 5;
-    /** Доля стадии, когда зона стоит (остальное - едет). */
-    private static final double HOLD = 0.35;
+    /** Доля стадии, когда зона стоит (не дольше 20 секунд), остальное едет. */
+    private static final double HOLD = 0.15;
 
     private final VolanSVO plugin;
     private final List<Stage> stages = new ArrayList<Stage>();
@@ -60,31 +60,62 @@ public final class ZoneManager {
         for (long[] ph : base) {
             if (ph[0] > timerTicks) continue;
             if (ph[0] > start) { start = ph[0]; amount = ph[1]; }
-            end = Math.min(end, ph[0] - ph[2] * 20);
+            long e = ph[0] - ph[2] * 20;
+            if (e >= 0) end = Math.min(end, e); // фаза длиннее остатка игры конец сужения не задаёт
         }
         if (start < 0) return;
+        if (end == Long.MAX_VALUE) end = 20 * 120;
         end = Math.max(0, end);
         if (start - end < 20 * 60) return;
         double finalSize = Math.max(16, size - amount);
-        long per = (start - end) / STAGES;
+        // Край должен ползти почти как раньше (0.75 бл/с): шаги размера равные, паузы короткие,
+        // центр сдвигается немного. Доли размера вместо шагов давали на первой стадии до 5 бл/с.
+        long hold = Math.min(20 * 20, (long) ((start - end) / STAGES * HOLD));
+        long move = (start - end - hold * (STAGES - 1)) / STAGES;
         double px = cx, pz = cz, ps = size;
+        long t = start;
         for (int i = 1; i <= STAGES; i++) {
             Stage st = new Stage();
-            st.holdTick = (int) (start - (i - 1) * per);
-            st.shrinkTick = (int) (st.holdTick - per * HOLD);
-            st.endTick = (int) (start - i * per);
-            st.size = i == STAGES ? finalSize : size * Math.pow(finalSize / size, i / (double) STAGES);
-            // Новый квадрат целиком внутри старого: центр сдвигается не дальше половины разницы.
-            double room = (ps - st.size) / 2.0 * 0.85;
-            st.cx = px + (rng.nextDouble() * 2 - 1) * room;
-            st.cz = pz + (rng.nextDouble() * 2 - 1) * room;
+            if (i == 1) { // первую зону показываем за полторы минуты до начала сужения
+                st.shrinkTick = (int) start;
+                st.holdTick = (int) Math.max(start + 1, Math.min(timerTicks - 100, start + 20 * 90));
+            } else {
+                st.holdTick = (int) t;
+                st.shrinkTick = (int) (t - hold);
+            }
+            st.endTick = (int) (st.shrinkTick - move);
+            t = st.endTick;
+            st.size = i == STAGES ? finalSize : size + (finalSize - size) * i / STAGES;
+            // Новый квадрат целиком внутри старого, сдвиг центра до 40% свободного места.
+            double room = (ps - st.size) / 2.0;
+            st.cx = px + shift(room);
+            st.cz = pz + shift(room);
             st.fromX = px; st.fromZ = pz; st.fromSize = ps;
             stages.add(st);
             px = st.cx; pz = st.cz; ps = st.size;
         }
         active = true;
         plugin.getLogger().info("[СВО] Зона: " + STAGES + " стадий, сужение с " + (start / 20) + " до " + (end / 20)
-            + " с до конца, итог " + (int) finalSize + " блоков.");
+            + " с до конца, итог " + (int) finalSize
+            + " блоков, край едет " + String.format(java.util.Locale.ROOT, "%.2f", maxEdgeSpeed()) + " бл/с самое большее.");
+        StringBuilder sb = new StringBuilder();
+        for (Stage st : stages) sb.append(String.format(java.util.Locale.ROOT, " [%d->%d с: %.0f,%.0f размер %.0f]",
+            st.shrinkTick / 20, st.endTick / 20, st.cx, st.cz, st.size));
+        plugin.getLogger().info("[СВО] Стадии зоны (секунд до конца, центр):" + sb);
+    }
+
+    /** Самая большая скорость края за всю игру, блоков в секунду. */
+    private double maxEdgeSpeed() {
+        double v = 0;
+        for (Stage st : stages) {
+            double d = (st.fromSize - st.size) / 2.0 + Math.max(Math.abs(st.cx - st.fromX), Math.abs(st.cz - st.fromZ));
+            v = Math.max(v, d * 20 / Math.max(1, st.shrinkTick - st.endTick));
+        }
+        return v;
+    }
+
+    private double shift(double room) {
+        return room * (0.15 + rng.nextDouble() * 0.25) * (rng.nextBoolean() ? 1 : -1);
     }
 
     /** Каждый тик игры (cur - тик обратного отсчёта). */
@@ -105,8 +136,18 @@ public final class ZoneManager {
             if (cur <= st.shrinkTick && cur > st.endTick) {
                 double f = (st.shrinkTick - cur) / (double) (st.shrinkTick - st.endTick);
                 wb.setCenter(st.fromX + (st.cx - st.fromX) * f, st.fromZ + (st.cz - st.fromZ) * f);
+                // Размер едет по настоящим секундам, а центр и игра по тикам: при лагах зона сжималась
+                // бы быстрее плана. Раз в секунду сверяем и при расхождении выравниваем.
+                if (cur % 20 == 0 && cur != st.shrinkTick) {
+                    double want = st.fromSize + (st.size - st.fromSize) * f;
+                    if (Math.abs(wb.getSize() - want) > 1.0) {
+                        wb.setSize(want);
+                        wb.setSize(st.size, Math.max(1, (cur - st.endTick) / 20));
+                    }
+                }
             } else if (cur == st.endTick) {
                 wb.setCenter(st.cx, st.cz);
+                wb.setSize(st.size);
             }
         }
     }
@@ -148,13 +189,20 @@ public final class ZoneManager {
     public double secondsUntilOutside(double x, double z, int cur) {
         Stage st = next(cur);
         if (st == null) return Double.MAX_VALUE;
-        for (int t = cur; t >= st.endTick; t -= 10) {
-            double[] zn = at(t);
-            if (zn == null) break;
-            double half = zn[2] / 2.0;
-            if (Math.abs(x - zn[0]) > half || Math.abs(z - zn[1]) > half) return (cur - t) / 20.0;
-        }
-        return Double.MAX_VALUE;
+        double h0 = st.fromSize / 2.0, h1 = st.size / 2.0;
+        double f = Math.min(
+            Math.min(crossed(x, st.fromX - h0, st.cx - h1), crossed(-x, -(st.fromX + h0), -(st.cx + h1))),
+            Math.min(crossed(z, st.fromZ - h0, st.cz - h1), crossed(-z, -(st.fromZ + h0), -(st.cz + h1))));
+        if (f > 1) return Double.MAX_VALUE;
+        double t = st.shrinkTick - f * (st.shrinkTick - st.endTick);
+        return Math.max(0, (cur - t) / 20.0);
+    }
+
+    /** Доля пути, на которой край, едущий от a0 к a1 (вправо), пройдёт точку v; больше 1 - не пройдёт. */
+    private static double crossed(double v, double a0, double a1) {
+        if (v < a0) return 0;
+        if (v >= a1 || a1 <= a0) return 2;
+        return (v - a0) / (a1 - a0);
     }
 
     /** Для ботов: {тик начала сужения, на сколько сжимается, секунд} по стадиям. */

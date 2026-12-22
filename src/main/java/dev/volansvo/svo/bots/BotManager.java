@@ -109,6 +109,7 @@ public final class BotManager implements Listener {
         fetchSkinsAsync();
         Bukkit.getPluginManager().registerEvents(this, plugin);
         this.radio = new SquadRadio(plugin, this, hooks);
+        try { new TurretGuard(plugin); } catch (Throwable t) { plugin.getLogger().warning("[ПВО] сторож модели: " + t); }
         try { new TeamGlow(plugin, this, hooks); }
         catch (Throwable t) { plugin.getLogger().warning("[Подсветка тиммейтов] не запустилась: " + t); }
         new BukkitRunnable() { @Override public void run() { tickAll(); } }.runTaskTimer(plugin, 1L, 1L);

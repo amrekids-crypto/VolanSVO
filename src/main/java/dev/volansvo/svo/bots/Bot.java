@@ -188,6 +188,7 @@ public final class Bot {
     private double lastBorderSize = -1;
     private boolean borderShrinking;
     private double borderEdgeSpeed;
+    private double lastBorderX, lastBorderZ;
     private int lastBorderTick;
 
     // --- изучение неизвестных предметов
@@ -1246,10 +1247,13 @@ public final class Bot {
         if (lastBorderSize > 0) {
             double shrunk = lastBorderSize - size;
             borderShrinking = shrunk > 0.01;
-            // На сколько край подходит за тик (с каждой стороны - половина сужения).
-            borderEdgeSpeed = borderShrinking ? shrunk / 2.0 / Math.max(1, now - lastBorderTick) : 0;
+            // На сколько край подходит за тик: половина сужения плюс сдвиг центра (с дальней стороны край быстрее).
+            double moved = Math.max(Math.abs(wb.getCenter().getX() - lastBorderX), Math.abs(wb.getCenter().getZ() - lastBorderZ));
+            borderEdgeSpeed = borderShrinking ? (shrunk / 2.0 + Math.min(moved, shrunk)) / Math.max(1, now - lastBorderTick) : 0;
         }
         lastBorderSize = size;
+        lastBorderX = wb.getCenter().getX();
+        lastBorderZ = wb.getCenter().getZ();
         lastBorderTick = now;
 
         // Сундуки перезаполнились - забываем обысканные.
@@ -1303,7 +1307,9 @@ public final class Bot {
             zoneRetreat = false;
             note(name + " отошёл от зоны: до края " + (int) zoneEdge(p) + ", дойдёт через " + (int) Math.min(9999, zoneEta(p, now)) + "с");
         }
-        if (zoneRetreat || (zoneDanger(p) > 0 || zoneUrgent(p, now)) && !fightNearZone(p, now)) {
+        // Враг на виду, а зона доедет нескоро - отвечаем и при отходе (раньше бот с автоматом молча
+        // уходил мимо игрока), потом отход продолжается.
+        if ((zoneRetreat || zoneDanger(p) > 0 || zoneUrgent(p, now)) && !fightNearZone(p, now)) {
             if (!zoneRetreat && zoneUrgent(p, now)) {
                 zoneRetreat = true;
                 note(name + " зона дойдёт через " + (int) zoneEta(p, now) + "с, ухожу заранее");
@@ -1834,6 +1840,9 @@ public final class Bot {
             }
             case PICK_NUKE: case PICKUP: {
                 if (pickup == null || !pickup.isValid()) { pickup = null; break; }
+                // Куча под полом или за стеной: бот прыгал с предмета на предмет, счётчик начинался
+                // заново, и он топтался там минутами. 10 секунд ничего не поднял - бросаем всю кучу.
+                if (goal == Goal.PICKUP && pileStuck(p, now)) { pickup = null; nav.clear(); break; }
                 // Предмет не достать (на дереве, в лаве, за стеной) - бросаем его.
                 if (goal == Goal.PICKUP && (now - pickupSince > 20 * (grabbing ? 5 : 8) || nav.getFailures() >= 2)) {
                     badPickups.add(pickup.getUniqueId());
@@ -1876,8 +1885,17 @@ public final class Bot {
                     dmx = safe.getX() - loc.getX(); dmz = safe.getZ() - loc.getZ(); directMove = true;
                 }
                 if (target != null && target.visible) {
-                    Location kite = combatWhileMoving(p, now);
-                    if (kite != null && p.getHealth() > 12) lookAt = kite;
+                    // Отстреливаемся очередями: пара секунд огня с оглядкой, потом бегом (спиной вперёд не
+                    // побежишь). Не стреляется (перезарядка, далеко, по нему уже бьют двое) - сразу бежим.
+                    int phase = (now + thinkPhase * 7) % 90;
+                    if (phase == 0 || now - kiteSeenAt > 40) { kiteShotAt = now; kiteFire = nextFire; }
+                    kiteSeenAt = now;
+                    if (nextFire > kiteFire) { kiteFire = nextFire; kiteShotAt = now; }
+                    boolean rush = zoneEdge(p) < 3 && zoneEta(p, now) < 4;
+                    if (!rush && phase < 50 && now - kiteShotAt < 30) {
+                        Location kite = combatWhileMoving(p, now);
+                        if (kite != null) lookAt = kite;
+                    }
                 }
                 break;
             }
@@ -7304,6 +7322,29 @@ public final class Bot {
         return false;
     }
 
+    private Location pileAt;
+    private int pileSince, pileTick, pileItems;
+
+    /** Топчемся у кучи предметов, а в инвентаре ничего не прибавляется: забыть её целиком. */
+    private boolean pileStuck(Player p, int now) {
+        Location l = pickup.getLocation();
+        int have = 0;
+        for (ItemStack it : p.getInventory().getStorageContents()) if (it != null) have += it.getAmount();
+        if (pileAt == null || !pileAt.getWorld().equals(l.getWorld()) || pileAt.distanceSquared(l) > 36 || now - pileTick > 100 || have > pileItems) {
+            pileAt = l;
+            pileSince = now;
+        }
+        pileTick = now;
+        pileItems = have;
+        // Время считаем только рядом с кучей: дорога до неё не в счёт.
+        if (p.getLocation().distanceSquared(pileAt) > 64) pileSince = now;
+        if (now - pileSince < 200) return false;
+        for (Entity e : l.getWorld().getNearbyEntities(pileAt, 7, 4, 7)) if (e instanceof Item) badPickups.add(e.getUniqueId());
+        note(name + " до вещей у " + pileAt.getBlockX() + "," + pileAt.getBlockY() + "," + pileAt.getBlockZ() + " не достать, бросаю");
+        pileAt = null;
+        return true;
+    }
+
     private Item findPickup(Player p) {
         Item best = null;
         double bestScore = 0;
@@ -8505,9 +8546,14 @@ public final class Bot {
      * а нам туда возвращаться. В упор или когда он нас бьёт - деремся.
      */
     private boolean zoneDoomed(Player p, Contact c, double dist, int now) {
-        if (!borderShrinking || c == null || c.last == null || dist <= 6) return false;
+        if (c == null || c.last == null || dist <= 6) return false;
         if (c.attackedMe && now - lastHurt < 60) return false;
         if (!c.last.getWorld().equals(p.getWorld())) return false;
+        // Уходить за ним за край или туда, куда зона приедет раньше нас, незачем.
+        if (edgeAt(p.getWorld(), c.last.getX(), c.last.getZ()) < 0) return dist > 15;
+        double eta = hooks.zoneEtaAt(c.last.getX(), c.last.getZ());
+        if (dist > 20 && eta >= 0 && eta < dist / 4.0 + 10 && eta < zoneEta(p, now)) return true;
+        if (!borderShrinking) return false;
         return edgeAt(p.getWorld(), c.last.getX(), c.last.getZ()) < Math.min(25, zoneEdge(p) - 4);
     }
 
@@ -8533,6 +8579,7 @@ public final class Bot {
     }
 
     private boolean zoneRetreat;
+    private int kiteShotAt, kiteFire, kiteSeenAt = -1000;
     private int zoneEtaTick = -100;
     private double zoneEtaCached = Double.MAX_VALUE;
 
@@ -8612,7 +8659,13 @@ public final class Bot {
         WorldBorder wb = w.getWorldBorder();
         double half = wb.getSize() / 2.0 - margin;
         if (half <= 0) half = wb.getSize() / 4.0;
-        return Math.abs(x - wb.getCenter().getX()) < half && Math.abs(z - wb.getCenter().getZ()) < half;
+        if (Math.abs(x - wb.getCenter().getX()) >= half || Math.abs(z - wb.getCenter().getZ()) >= half) return false;
+        // Точка ещё в зоне, но её накроет раньше, чем мы туда дойдём и что-то успеем (центр зоны едет).
+        double eta = hooks.zoneEtaAt(x, z);
+        if (eta < 0 || eta > 120) return true;
+        Player me = player();
+        double d = me == null || !me.getWorld().equals(w) ? 0 : Math.hypot(x - me.getLocation().getX(), z - me.getLocation().getZ());
+        return eta > d / 4.0 + 15;
     }
 
     private Location zoneSafePoint(Player p) {
@@ -10842,7 +10895,8 @@ public final class Bot {
             + (goal == Goal.PLAN && planHoldSince >= 0 ? " держит-позицию" : "")
             + (goal == Goal.FIGHT ? " бой=" + fightWhy : "")
             + (now < gatherUntil ? " добыча" + Builder.blockCount(p) + "/" + gatherNeed + (gatherBlock == null ? "" : "@" + gatherBlock.getX() + "," + gatherBlock.getY() + "," + gatherBlock.getZ() + ":" + gatherBlock.getType()) : "");
-        return name + " [" + persona.describe() + "] goal=" + goal + " target=" + t + " hp=" + (p == null ? 0 : (int) p.getHealth())
+        String zone = p == null || goal == Goal.DROP ? "" : " край=" + (int) zoneEdge(p) + (zoneRetreat ? "/отход" : "");
+        return name + " [" + persona.describe() + "] goal=" + goal + " target=" + t + " hp=" + (p == null ? 0 : (int) p.getHealth()) + zone
             + " path=" + nav.hasPath() + " reach=" + nav.reaches() + " fails=" + nav.getFailures() + nav.debug() + modes + rides.state() + air.state()
             + (goal == Goal.CAVE ? " cave=" + caveDigging + "/" + caveDx + "," + caveDz + "/" + caveWhy : "")
             + (nav.getGoal() == null ? "" : " to=" + nav.getGoal().getBlockX() + "," + nav.getGoal().getBlockY() + "," + nav.getGoal().getBlockZ())
