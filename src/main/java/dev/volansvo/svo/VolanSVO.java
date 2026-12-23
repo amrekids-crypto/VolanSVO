@@ -106,6 +106,9 @@ public class VolanSVO extends JavaPlugin {
         rocketDriver = new dev.volansvo.svo.managers.RocketDriver();
         rocketDriver.runTaskTimer(this, 1L, 1L);
         getCommand("asvorocket").setExecutor(rocketDriver);
+        // Рендер BlueMap на время раунда стоит на паузе.
+        blueMapPause = new BlueMapPause(this);
+        getServer().getScheduler().runTaskTimer(this, blueMapPause, 20L, 20L);
         getLogger().info("VolanSVO enabled.");
     }
 
@@ -115,6 +118,7 @@ public class VolanSVO extends JavaPlugin {
         try { if (miniDrones != null) miniDrones.shutdown(); } catch (Throwable t) { getLogger().warning("shutdown drones: " + t); }
         try { if (rocketDriver != null) rocketDriver.shutdown(); } catch (Throwable t) { getLogger().warning("shutdown rockets: " + t); }
         try { if (gameManager != null) gameManager.forceStop(); } catch (Throwable t) { getLogger().warning("shutdown game: " + t); }
+        try { if (blueMapPause != null) blueMapPause.shutdown(); } catch (Throwable t) { getLogger().warning("shutdown bluemap: " + t); }
         try { if (botManager != null) botManager.shutdown(); } catch (Throwable t) { getLogger().warning("shutdown bots: " + t); }
         try { if (bossbarManager != null) bossbarManager.cleanup(); } catch (Throwable t) { getLogger().warning("shutdown bossbars: " + t); }
         try { if (statsManager != null) statsManager.saveAll(); } catch (Throwable t) { getLogger().warning("shutdown stats: " + t); }
@@ -123,6 +127,7 @@ public class VolanSVO extends JavaPlugin {
 
     private dev.volansvo.svo.managers.MiniDroneDriver miniDrones;
     private dev.volansvo.svo.managers.RocketDriver rocketDriver;
+    private BlueMapPause blueMapPause;
 
     public static VolanSVO getInstance() { return instance; }
 
