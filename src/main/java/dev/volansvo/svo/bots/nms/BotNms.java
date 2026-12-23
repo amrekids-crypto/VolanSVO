@@ -322,6 +322,17 @@ public final class BotNms {
         bot.connection.handleInteract(ServerboundInteractPacket.createInteractionPacket(nms, bot.isShiftKeyDown(), InteractionHand.MAIN_HAND));
     }
 
+    /** Прыжок верхом с зарядкой power (0..100): пакет, как у клиента, и сам прыжок, который считает клиент. */
+    public static void horseJump(Player p, int power) {
+        BotPlayer bot = handle(p);
+        if (bot == null || !(bot.getVehicle() instanceof net.minecraft.world.entity.PlayerRideableJumping)) return;
+        net.minecraft.world.entity.PlayerRideableJumping v = (net.minecraft.world.entity.PlayerRideableJumping) bot.getVehicle();
+        if (!v.canJump()) return;
+        bot.connection.handlePlayerCommand(new ServerboundPlayerCommandPacket(bot,
+            ServerboundPlayerCommandPacket.Action.START_RIDING_JUMP, power));
+        v.onPlayerJump(power);
+    }
+
     public static void swapHands(Player p) {
         BotPlayer bot = handle(p);
         if (bot == null) return;

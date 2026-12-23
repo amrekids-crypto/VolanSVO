@@ -89,6 +89,16 @@ public final class BotCommand implements CommandExecutor {
                     ? ChatColor.GREEN + "Ставит «Волю Аллаха»." : ChatColor.RED + "Не может (нет предмета, не на земле или некуда ставить).");
                 return true;
             }
+            case "mount": {
+                // /asvobot mount <бот> <x> <z> - ехать верхом в точку, если рядом есть животное (проверка)
+                Bot b = args.length > 3 ? bm.byName(args[1]) : null;
+                org.bukkit.entity.Player mp = args.length > 3 ? org.bukkit.Bukkit.getPlayerExact(args[1]) : null;
+                if (b == null || mp == null) { sender.sendMessage(ChatColor.RED + "/asvobot mount <бот> <x> <z>"); return true; }
+                try { b.forceMount(new org.bukkit.Location(mp.getWorld(), Double.parseDouble(args[2]), mp.getLocation().getY(), Double.parseDouble(args[3]))); }
+                catch (NumberFormatException e) { sender.sendMessage(ChatColor.RED + "Координаты - числа."); return true; }
+                sender.sendMessage(ChatColor.GREEN + "Едет.");
+                return true;
+            }
             case "intel": {
                 // /asvobot intel <бот> <враг> - доклад своего: враг вон там (для проверки техники на стенде)
                 Bot b = args.length > 2 ? bm.byName(args[1]) : null;

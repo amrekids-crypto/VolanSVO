@@ -601,11 +601,36 @@ public final class BotManager implements Listener {
 
     private final java.util.Set<java.util.UUID> meteorArrows = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<java.util.UUID, Boolean>());
 
+    /** Метка на динамите, который бросила сработавшая мина: боты такой динамит не замечают. */
+    static final String MINE_TNT = "svo_mine_tnt";
+
+    /**
+     * Мина ExecutableItems (стойка с тегом mina) при срабатывании бросает под жертву динамит. От него бот
+     * успевал убежать, и мины против ботов не работали. Помечаем такой динамит, чтобы бот его не видел.
+     */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onMineTnt(org.bukkit.event.entity.EntitySpawnEvent e) {
+        if (!(e.getEntity() instanceof org.bukkit.entity.TNTPrimed)) return;
+        for (org.bukkit.entity.Entity o : e.getLocation().getWorld().getNearbyEntities(e.getLocation(), 1.5, 1.5, 1.5)) {
+            if (o.getScoreboardTags().contains("mina")) { e.getEntity().addScoreboardTag(MINE_TNT); return; }
+        }
+    }
+
     /** Стрела из метеорной пушки (EI prem_meteor_crossbow): запоминаем, где воткнётся - там будет взрыв. */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onMeteorLaunch(org.bukkit.event.entity.ProjectileLaunchEvent e) {
         if (!(e.getEntity().getShooter() instanceof Player)) return;
         Player p = (Player) e.getEntity().getShooter();
+        if (EiKit.isPulse(p.getInventory().getItemInMainHand())) {
+            // Скорость предмет задаёт сразу после запуска, поэтому смотрим через тик, пока стрела в полёте.
+            final org.bukkit.entity.Projectile shot = e.getEntity();
+            org.bukkit.Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                if (!shot.isValid() || shot.isOnGround()) return;
+                boolean first = EiKit.pulseSpeed() <= 0;
+                EiKit.pulseMeasured(shot.getVelocity().length() / 0.99);
+                if (first && EiKit.pulseSpeed() > 0) plugin.getLogger().info("[Боты] Стрела пулемётика летит " + String.format(java.util.Locale.ROOT, "%.2f", EiKit.pulseSpeed()) + " бл/тик");
+            }, 1L);
+        }
         if (isMeteorGun(p.getInventory().getItemInMainHand()) || isMeteorGun(p.getInventory().getItemInOffHand())) {
             if (meteorArrows.size() > 200) meteorArrows.clear();
             meteorArrows.add(e.getEntity().getUniqueId());

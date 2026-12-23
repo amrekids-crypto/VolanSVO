@@ -96,6 +96,29 @@ final class EiKit {
     private Use pending;
     private int pendingSlot = -1, pendingUntil;
     private int flamerShots, sneakRelease = -1;
+    // скорострельное (пулемётик, огнемёт) между выстрелами остаётся в руке до этого тика
+    private int keepUntil;
+    /** Только что выстрелили из пулемётика (бот забирает и считает промахи). */
+    boolean pulseShot;
+
+    /** Измеренная скорость стрелы пулемётика, блоков за тик (0 - ещё не знаем, целимся прямо). */
+    private static double pulseSpeed;
+
+    /** Замер по живой стреле: скорость задаётся конфигом SCore и на разных серверах своя. */
+    static void pulseMeasured(double v) {
+        if (v < 0.3 || v > 20) return;
+        pulseSpeed = pulseSpeed <= 0 ? v : pulseSpeed * 0.8 + v * 0.2;
+    }
+
+    static double pulseSpeed() { return pulseSpeed; }
+
+    static boolean isPulse(ItemStack it) { return use(it) == Use.PULSE; }
+
+    /** Докуда из пулемётика есть смысл стрелять: медленная стрела дальше 9 тиков полёта не догонит цель. */
+    private double pulseReach(Player p) {
+        double r = pulseSpeed <= 0 ? 40 : Math.max(6, Math.min(40, pulseSpeed * 9));
+        return isPulse(p.getInventory().getItemInMainHand()) ? r + 2.5 : r; // у границы не мечемся
+    }
     // пополнение патронов: что лежало в левой руке
     private ItemStack savedOffhand;
     private int restoreOffhandAt = -1;
@@ -149,6 +172,16 @@ final class EiKit {
         return pending != null && now < pendingUntil || restoreOffhandAt >= 0;
     }
 
+    /**
+     * Очередь из пулемётика или огнемёта ещё идёт: руку не трогаем. Иначе в паузу между выстрелами
+     * бот хватал автомат, не успевал его поднять и брал пулемётик обратно, а стрелял из автомата ни разу.
+     */
+    boolean keepInHand(Player p, int now) {
+        if (now >= keepUntil) return false;
+        Use u = use(p.getInventory().getItemInMainHand());
+        return u == Use.PULSE || u == Use.FLAMER;
+    }
+
     // =====================================================================  бой
 
     /**
@@ -176,7 +209,7 @@ final class EiKit {
         if (d <= 6 && tryStart(p, now, Use.ORBITAL)) return finish(p, now, e, d, vel);
         if (d >= 3 && d <= 7 && tryStart(p, now, Use.TNT_AHEAD)) return finish(p, now, e, d, vel);
         if (d <= 10 && tryStart(p, now, Use.FLAMER)) return finish(p, now, e, d, vel);
-        if (!wet && d <= 40 && tryStart(p, now, Use.PULSE)) return finish(p, now, e, d, vel);
+        if (!wet && d <= pulseReach(p) && tryStart(p, now, Use.PULSE)) return finish(p, now, e, d, vel);
         if (d <= 5 && tryStart(p, now, Use.FATIGUE)) return finish(p, now, e, d, vel);
         if (d >= 3 && d <= 7 && tryStart(p, now, Use.JUSTICE)) return finish(p, now, e, d, vel);
         if (e instanceof Player && ((Player) e).isGliding() && tryStart(p, now, Use.ZEUS)) return finish(p, now, e, d, vel);
@@ -201,7 +234,13 @@ final class EiKit {
         Use u = pending;
         Location eye = p.getEyeLocation();
         Location t = e.getLocation().add(0, e.getHeight() * 0.6, 0);
-        if (u == Use.PULSE || u == Use.SNIPER) t.add(vel.clone().setY(0).multiply(Math.min(6, d / 7.0)));
+        if (u == Use.PULSE && pulseSpeed > 0) {
+            // Упреждение на время полёта и поправка на падение стрелы (сопротивление 0.99, тяжесть 0.05).
+            double left = 1 - 0.01 * t.distance(eye) / pulseSpeed;
+            double n = left > 0.3 ? -Math.log(left) / 0.01 : 100;
+            t.add(vel.clone().setY(0).multiply(Math.min(14, n)));
+            t.add(0, 0.05 * n * Math.max(0, n - 1) / 2, 0);
+        } else if (u == Use.PULSE || u == Use.SNIPER) t.add(vel.clone().setY(0).multiply(Math.min(6, d / 7.0)));
         boolean needAim;
         float tol;
         switch (u) {
@@ -226,7 +265,7 @@ final class EiKit {
             case STIM: BotNms.useItem(p, false); cool(u, now, 20 * 36); break;
             case FATIGUE: BotNms.useItem(p, false); cool(u, now, 20 * 8); break;
             case ZEUS: BotNms.useItem(p, false); cool(u, now, 20 * 10); break;
-            case PULSE: BotNms.clickAir(p); cool(u, now, 5); break;
+            case PULSE: BotNms.clickAir(p); cool(u, now, 5); keepUntil = now + 12; pulseShot = true; break;
             case SNIPER:
                 BotNms.sneak(p, false);
                 BotNms.sneak(p, true); // выстрел по нажатию приседа
@@ -236,8 +275,8 @@ final class EiKit {
             case FLAMER:
                 BotNms.clickAir(p);
                 // Нагрев +1 за выстрел, -1 раз в 2 сек, на 8 огнемёт взрывается у лица.
-                if (flamerHeat(p, ++flamerShots) >= 6) { flamerShots = 0; cool(u, now, 20 * 8); }
-                else cool(u, now, 4);
+                if (flamerHeat(p, ++flamerShots) >= 6) { flamerShots = 0; cool(u, now, 20 * 8); keepUntil = 0; }
+                else { cool(u, now, 4); keepUntil = now + 12; }
                 break;
             case TNT_AHEAD: {
                 BotNms.clickAir(p);

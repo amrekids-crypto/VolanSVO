@@ -131,7 +131,7 @@ public final class ZoneManager {
             }
             if (cur == st.shrinkTick) {
                 wb.setSize(st.size, Math.max(1, (st.shrinkTick - st.endTick) / 20));
-                broadcast(ChatColor.AQUA + (i == stages.size() - 1 ? "Зона сужается в последний раз!" : "Зона сужается и смещается!"));
+                broadcast(ChatColor.AQUA + (i == stages.size() - 1 ? "Зона сужается в последний раз!" : "Зона сужается!"));
             }
             if (cur <= st.shrinkTick && cur > st.endTick) {
                 double f = (st.shrinkTick - cur) / (double) (st.shrinkTick - st.endTick);

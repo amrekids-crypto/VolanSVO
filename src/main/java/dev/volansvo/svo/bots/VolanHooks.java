@@ -128,8 +128,13 @@ public final class VolanHooks {
         return plugin.getLootManager().getLootGeneration();
     }
 
-    public Location airdropChest() {
-        return plugin.getAirdropManager().getLastLanded();
+    /** Приземлившиеся ящики аирдропов за эту игру. */
+    public java.util.List<Location> airdropChests() {
+        return plugin.getAirdropManager().getLanded();
+    }
+
+    public int airdropSerial() {
+        return plugin.getAirdropManager().getSerial();
     }
 
     public ArmorStand airpig(int serverTick) {

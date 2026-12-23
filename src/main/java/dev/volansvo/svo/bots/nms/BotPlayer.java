@@ -104,6 +104,16 @@ public final class BotPlayer extends ServerPlayer {
         }
     }
 
+    /**
+     * Верхом на животном движение считает клиент всадника, а у бота его нет: сервер обнулял бы
+     * скорость лошади. Для лошадей и свиней бот сам «локальный» игрок, и их ведёт сервер.
+     */
+    @Override
+    public boolean isLocalPlayer() {
+        net.minecraft.world.entity.Entity v = this.getVehicle();
+        return v instanceof net.minecraft.world.entity.animal.horse.AbstractHorse || v instanceof net.minecraft.world.entity.animal.Pig;
+    }
+
     /** Движение бота считает сервер, поэтому он и есть «локальный» владелец сущности. */
     @Override
     public boolean isControlledByLocalInstance() {

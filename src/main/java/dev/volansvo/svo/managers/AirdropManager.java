@@ -224,6 +224,7 @@ public class AirdropManager {
     /** Сама видимая часть аирдропа (сообщение/самолёт/карта/ящик) - запускается через
      *  AIRDROP_SOUND_LEAD_TICKS после звука пролетающего истребителя (см. triggerAirdrop). */
     private void triggerAirdropVisual(World world, double tx, double tz, double ty) {
+        serial++;
         // Сообщение - просто что падает
         plugin.getGameManager().broadcastActive(ChatColor.GOLD + "" + ChatColor.BOLD + "АИРДРОП падает!");
 
@@ -708,6 +709,12 @@ public class AirdropManager {
 
     /** Где приземлился последний аирдроп (для ботов). null - нет или убран. */
     private Location lastLanded = null;
+    /** Все ящики, приземлившиеся за игру: предыдущий мог остаться нетронутым. */
+    private final java.util.List<Location> landed = new java.util.ArrayList<Location>();
+    /** Номер аирдропа: по нему бот один раз решает, идти ли за этим ящиком. */
+    private int serial;
+    public java.util.List<Location> getLanded() { return landed; }
+    public int getSerial() { return serial; }
     public Location getLastLanded() { return lastLanded; }
 
     private void land(World world, double x, double y, double z) {
@@ -719,6 +726,7 @@ public class AirdropManager {
         placeAndFillAirdropChest(world, bx, by, bz);
         Location loc = new Location(world, bx + 0.5, by + 0.5, bz + 0.5);
         lastLanded = new Location(world, bx, by, bz);
+        landed.add(lastLanded);
         world.spawnParticle(Particle.EXPLOSION, loc.getX(), loc.getY(), loc.getZ(),
             10, 1, 1, 1, 0.1, null, true);
         world.playSound(loc, Sound.ENTITY_GENERIC_EXPLODE, 1.0f, 1.2f);
@@ -768,6 +776,7 @@ public class AirdropManager {
 
     public void cleanupEntities() {
         lastLanded = null;
+        landed.clear();
         releaseHeldChunks();
         releaseDropTicket();
         for (Entity e : activeEntities) if (e.isValid()) e.remove();
