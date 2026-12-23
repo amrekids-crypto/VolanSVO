@@ -126,8 +126,7 @@ public final class ZoneManager {
             Stage st = stages.get(i);
             if (cur == st.holdTick) {
                 int secs = (st.holdTick - st.shrinkTick) / 20;
-                broadcast(ChatColor.AQUA + (i == 0 ? "Зона скоро начнёт сужаться: " : "Новая зона: ")
-                    + ChatColor.WHITE + "отмечена на карте белым, сужение через " + secs + " с.");
+                broadcast(ChatColor.AQUA + "Зона сузится через " + ChatColor.WHITE + secs + ChatColor.AQUA + " сек");
             }
             if (cur == st.shrinkTick) {
                 wb.setSize(st.size, Math.max(1, (st.shrinkTick - st.endTick) / 20));
