@@ -51,7 +51,11 @@ public class DeathListener implements Listener {
 
         String victimName = player.getName();
         String msg = ChatColor.RED + victimName + ChatColor.GRAY + " был убит";
-        if (killer != null) {
+        String undead = undeadOwner(player);
+        if (undead != null) {
+            // добил моб некроманта из VolArtifacts
+            msg += ChatColor.GRAY + " нежитью " + ChatColor.YELLOW + undead;
+        } else if (killer != null) {
             msg += ChatColor.GRAY + " игроком " + ChatColor.YELLOW + killer.getName();
         }
         plugin.getGameManager().broadcastGame(msg);
@@ -65,5 +69,24 @@ public class DeathListener implements Listener {
 
         // Обновляем сундуки после смерти каждого игрока (если игра ещё идёт)
         plugin.getGameManager().refreshChests();
+    }
+
+    private static final org.bukkit.NamespacedKey ALLY_OWNER = new org.bukkit.NamespacedKey("volartifacts", "ally_owner");
+
+    /** Ник некроманта, чей моб (или его стрела) нанёс последний удар, либо null. */
+    private static String undeadOwner(Player victim) {
+        if (!(victim.getLastDamageCause() instanceof org.bukkit.event.entity.EntityDamageByEntityEvent ev)) return null;
+        org.bukkit.entity.Entity d = ev.getDamager();
+        if (d instanceof org.bukkit.entity.Projectile pr && pr.getShooter() instanceof org.bukkit.entity.Entity sh) d = sh;
+        if (d instanceof Player) return null;
+        String s = d.getPersistentDataContainer().get(ALLY_OWNER, org.bukkit.persistence.PersistentDataType.STRING);
+        if (s == null) return null;
+        try {
+            java.util.UUID id = java.util.UUID.fromString(s);
+            if (id.equals(victim.getUniqueId())) return null;
+            return org.bukkit.Bukkit.getOfflinePlayer(id).getName();
+        } catch (IllegalArgumentException ex) {
+            return null;
+        }
     }
 }
